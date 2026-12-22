@@ -37,6 +37,7 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | `d` | the Changes tab |
 | `r` | pull requests, and back to sessions |
 | `o` | a pull request's overview |
+| `l` | pipelines, and back to sessions |
 | `/` | find a file |
 | `f` | find text in every file |
 | `b` | hide or show the left side |
@@ -140,7 +141,7 @@ A seen file stays folded until its changes are different. Comments stay beside t
 
 ### Pull requests
 
-Click **Pull requests**, or press Ctrl-G `r`, to see the open ones in Azure DevOps that you've been
+Click **PRs**, or press Ctrl-G `r`, to see the open ones in Azure DevOps that you've been
 added to by name or opened yourself.
 
 ![Pull requests in three groups, and the first one's votes, checks, description and discussion](docs/screenshots/pull-requests.svg)
@@ -183,6 +184,56 @@ The other keys in Changes are the same as when you're reviewing a session.
 | `◷` | you're waiting for the author. On your own, a reviewer is waiting for you |
 | `✗` | rejected |
 | `○` | your own, with no votes yet |
+
+### Pipelines
+
+Click **Pipelines**, or press Ctrl-G `l`, to see this repository's pipelines in Azure DevOps. Pick one to
+see its last 30 runs. It needs the same setup as pull requests, and you have to have signed in with
+`az login`.
+
+![A deploy's stages, two of them waiting for approval](docs/screenshots/pipelines.svg)
+
+| Key | Does |
+| --- | --- |
+| Tab | next tab: Stages, Log, What's in it |
+| Up, Down | move between stages, or through the log |
+| Enter | open a stage's log. In the log, open or close a step |
+| `n`, `N` | next and previous error in the log |
+| `]`, `[` | next and previous run |
+| `}`, `{` | next and previous pipeline |
+| `A` | approve or reject the stages waiting for you |
+| `c` | on a stage that failed, ask Claude why |
+| `w` | open the run on the web |
+| `R` | refresh. It also refreshes by itself |
+
+**Approving.** `A` lists the stages in this run that are waiting for you, with the one you're on ticked.
+
+![Approving a stage, with the changes it would make](docs/screenshots/pipeline-approval.svg)
+
+- Space ticks a stage, and `c` adds a comment. Enter approves what's ticked and `X` rejects it. Either way
+  it asks first, and only `y` sends it.
+- It shows the build on each environment now and what the new one changes. That comes from the last 12 runs
+  of **this** pipeline, so it doesn't know about a different pipeline that deploys to the same place.
+- If the new build is older than what's there, it says what you'd lose.
+- Database changes are new Entity Framework files in a `Migrations` folder.
+- Each approval is sent once. If one fails it stops there and says so.
+
+**Logs.** A failed stage opens at its first error. `c` starts a session in the main folder with the last 150
+lines in Claude's prompt, for you to read and send.
+
+![A failed step's log, open at the error](docs/screenshots/pipeline-log.svg)
+
+coded can't start, cancel or re-run a pipeline.
+
+| Mark | Means |
+| --- | --- |
+| `?` | waiting for approval, or for another check |
+| turning spinner | running |
+| `✓` | passed. Amber if it had warnings or only passed in part |
+| `✗` | failed |
+| `⊘` | cancelled |
+| `-` | skipped |
+| `○` | not started |
 
 ### Commenting on a file
 
@@ -246,7 +297,10 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 - coded reads your repository with git queries. It only changes it to remove worktrees you pick, and to
   fetch and check out pull requests. Everything else comes from `claude`.
 - Pull requests come from `az repos pr`, and their comments from `az devops invoke`, which it only uses
-  to read. The one thing coded writes to Azure DevOps itself is your vote.
+  to read. coded itself only writes two things to Azure DevOps:
+  your vote, and your answer to an approval. Both wait for you to confirm.
+- Pipelines come from `az pipelines`, and their stages, logs and approvals from `az rest`. Answering an
+  approval uses `az rest` too, as `az` has no command for it.
 - `claude agents --json` says which sessions are running and what they're doing.
 - Names and worktrees come from Claude Code's session files in `~/.claude/projects`. Their format
   isn't documented and can change, so if names or worktrees go wrong after a Claude Code update,
@@ -278,6 +332,8 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/review.rs` | the list of changes, what you've seen and comments |
 | `src/prs.rs` | pull requests from Azure DevOps |
 | `src/app/prs.rs`, `src/ui/prs.rs` | keys and drawing for pull requests |
+| `src/pipes.rs` | pipelines, runs and approvals from Azure DevOps |
+| `src/app/pipes.rs`, `src/ui/pipes.rs` | keys and drawing for pipelines |
 | `src/repo.rs` | git queries |
 | `src/paths.rs` | finding paths in text, and the files they mean |
 | `src/tidy.rs` | checking and removing worktrees |

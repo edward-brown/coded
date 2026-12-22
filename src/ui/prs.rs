@@ -11,13 +11,19 @@ pub fn draw_switch(app: &mut App, buf: &mut Buffer, head: Rect) -> u16 {
         return put(buf, head, 0, 0, "Sessions", fg(DIM));
     }
     let count = app.prs.list.as_ref().map_or(0, Vec::len);
-    let prs = if count > 0 { format!("Pull requests {count}") } else { "Pull requests".into() };
+    let prs = if count > 0 { format!("PRs {count}") } else { "PRs".into() };
+    let on = if app.pipes.on { 2 } else { app.prs.on as usize };
+    let tabs = [("Sessions", Button::PrList(false)), (prs.as_str(), Button::PrList(true)), ("Pipelines", Button::PipeList)];
     let mut end = 0;
-    for (text, on) in [("Sessions", false), (prs.as_str(), true)] {
-        let from = if on { end + 3 } else { 0 };
-        let style = if on == app.prs.on { fg(WHITE).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { fg(DIM) };
+    for (i, (text, button)) in tabs.into_iter().enumerate() {
+        let from = if i > 0 { end + 2 } else { 0 };
+        let style = if i == on { fg(WHITE).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { fg(DIM) };
         end = put(buf, head, from, 0, text, style);
-        app.buttons.push((Rect { x: head.x + from, y: head.y, width: end - from, height: 1 }, Button::PrList(on)));
+        // How many approvals are waiting, wherever you are.
+        if i == 2 && app.pipes.all_for_you() > 0 {
+            end = put(buf, head, end + 1, 0, &app.pipes.all_for_you().to_string(), fg(AMBER));
+        }
+        app.buttons.push((Rect { x: head.x + from, y: head.y, width: end - from, height: 1 }, button));
     }
     end
 }

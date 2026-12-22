@@ -1,7 +1,10 @@
 //! Drawing. Nothing here changes what the app does, apart from noting where things are.
+mod pipes;
 mod prs;
 
-use crate::app::{App, Areas, Button, DIFF_GUTTER, Dialog, Entry, Field, FileView, Focus, Mode, PickKind, Place, Side};
+pub use pipes::STAGES_FROM;
+
+use crate::app::{App, Areas, Button, DIFF_GUTTER, Dialog, Entry, Field, FileView, Focus, Mode, PickKind, PipeTab, Place, Side};
 use crate::diff::{self, DiffLine, Item, Scope};
 use crate::naming::Kind;
 use crate::repo::Change;
@@ -157,6 +160,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     // Sessions take what they need, up to half the height.
     let rows = match app.list_height {
         Some(h) => h.clamp(1, body.height.saturating_sub(6).max(1)),
+        None if app.pipes.on => pipes::list_height(app).clamp(1, (body.height * 2 / 5).max(3)),
         None if app.prs.on => prs::list_height(app).clamp(1, (body.height * 2 / 5).max(3)),
         None => (app.entries().len() as u16).clamp(1, (body.height / 2).max(3)),
     };
@@ -164,7 +168,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     let files = Rect { y: sessions.bottom() + 2, height: body.bottom().saturating_sub(sessions.bottom() + 2), ..left };
     let pane = Rect { y: right.y + 2, height: right.height - 2, x: right.x + 1, width: right.width - 1 };
     // A pull request's changes have their own heading under its name.
-    let sub = if app.prs.on && app.reviewing && app.file.is_none() { 1 } else { 0 };
+    let sub = if !app.pipes.on && app.prs.on && app.reviewing && app.file.is_none() { 1 } else { 0 };
     let main = Rect { y: pane.y + sub, height: pane.height - sub, ..pane };
     let split = Rect { y: files.y - 1, height: 1, ..files };
     app.buttons.clear();
@@ -175,10 +179,17 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
 
     if !app.hide_side {
         let list = Rect { height: rows + 1, ..left };
-        if app.prs.on { prs::draw_list(app, buf, list) } else { draw_sessions(app, buf, list) }
+        match (app.pipes.on, app.prs.on) {
+            (true, _) => pipes::draw_list(app, buf, list),
+            (_, true) => prs::draw_list(app, buf, list),
+            _ => draw_sessions(app, buf, list),
+        }
         fill(buf, Rect { y: files.y - 1, height: files.height + 1, ..files }, PANEL);
-        draw_side_tabs(app, buf, inset(split, 1));
+        if !app.pipes.on {
+            draw_side_tabs(app, buf, inset(split, 1));
+        }
         match app.side {
+            _ if app.pipes.on => pipes::draw_runs(app, buf, split, files),
             Side::Files => draw_files(app, buf, files),
             Side::Changes => draw_change_list(app, buf, files),
         }
@@ -187,10 +198,14 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
         buf[(x, right.y + 1)].set_symbol("─").set_fg(LINE);
     }
     let title = inset(Rect { height: 1, ..right }, 1);
-    if app.prs.on && app.file.is_none() {
+    if app.prs.on && !app.pipes.on && app.file.is_none() {
         prs::draw_title(app, buf, title);
     }
-    let mut cursor = if app.file.is_some() {
+    let mut cursor = if app.pipes.on {
+        pipes::draw_title(app, buf, title);
+        pipes::draw_main(app, buf, main);
+        None
+    } else if app.file.is_some() {
         draw_file(app, buf, title, main);
         None
     } else if app.reviewing {
@@ -207,7 +222,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     }
     let text = |y| (main.x..main.right()).map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' ')).collect();
     app.main_text = (main.y..main.bottom()).map(text).collect();
-    if app.file.is_some() {
+    if app.file.is_some() && !app.pipes.on {
         highlight(app, buf, main);
     }
     footer(app, buf, Rect { y: all.bottom() - 1, height: 1, ..all });
@@ -255,7 +270,10 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     let x = put(buf, area, x, 0, &app.repo_name, fg(DIM));
     let w = app.worktree();
     let mut place = app.short(&w);
-    if app.prs.on {
+    if app.pipes.on {
+        let on = app.pipes.list.iter().flatten().find(|p| Some(p.id) == app.pipes.selected);
+        place = on.map_or("Azure DevOps".into(), |p| format!("Azure DevOps  {}", p.name));
+    } else if app.prs.on {
         place = app.prs.current().map_or("Azure DevOps".into(), |p| format!("Azure DevOps  {} into {}", p.source, p.target));
     } else if !app.branch().is_empty() {
         place = format!("{place}  {}", app.branch());
@@ -852,6 +870,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("d", "changes"),
         ("o", "overview"),
         ("r", if app.prs.on { "sessions" } else { "pull requests" }),
+        ("l", if app.pipes.on { "sessions" } else { "pipelines" }),
         ("/", "find file"),
         ("f", "find text"),
         ("b", if app.hide_side { "show side" } else { "hide side" }),
@@ -867,16 +886,41 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
     .into_iter()
     .filter(|(k, _)| match *k {
         "o" => app.prs.on,
-        "r" => app.prs.remote.is_some(),
+        "r" | "l" => app.prs.remote.is_some(),
         _ => true,
     })
     .map(|(k, w)| (k.to_string(), if app.prs.on && k == "c" { "Claude" } else { w }))
     .collect()
 }
 
+fn pipe_keys(app: &App) -> Vec<(&'static str, String)> {
+    let mut keys: Vec<(&str, &str)> = Vec::new();
+    if app.pipes.run.is_some_and(|r| app.pipes.for_you(r) > 0) {
+        keys.push(("A", "approve or reject"));
+    }
+    let failed = app.pipes.current_stage().is_some_and(|s| s.state == crate::pipes::State::Failed);
+    match app.pipes.tab {
+        _ if app.pipes.run.is_none() => {}
+        PipeTab::Stages => keys.extend([("Up Down", "stage"), ("Enter", "log")]),
+        PipeTab::Log => keys.extend([("Enter", "open or close a step"), ("n N", "next, previous error")]),
+        PipeTab::Inside => keys.push(("Tab", "stages")),
+    }
+    if failed && app.pipes.tab != PipeTab::Inside {
+        keys.push(("c", "ask Claude why"));
+    }
+    if app.pipes.run.is_some() {
+        keys.extend([("] [", "run"), ("} {", "pipeline"), ("w", "open on the web")]);
+    }
+    keys.push(("R", "refresh"));
+    keys.push(("Esc", if app.pipes.tab == PipeTab::Stages { "back to sessions" } else { "stages" }));
+    keys.into_iter().map(|(k, w)| (k, w.to_string())).collect()
+}
+
 /// Keys for the file or the review on screen, which need no Ctrl-G.
 fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
-    let keys: Vec<(&str, String)> = if let Some(f) = &app.file {
+    let keys: Vec<(&str, String)> = if app.pipes.on {
+        pipe_keys(app)
+    } else if let Some(f) = &app.file {
         let mut keys = Vec::new();
         if f.marked.is_some() {
             keys.extend([("Enter", "comment on these lines".to_string()), ("Esc", "clear".into())]);
@@ -938,7 +982,7 @@ fn footer(app: &App, buf: &mut Buffer, area: Rect) {
         put(buf, area, 0, 0, &fit(text, area.width), fg(AMBER));
         return;
     }
-    if !app.prefix && app.focus == Focus::Main && (app.file.is_some() || app.reviewing || app.on_overview()) {
+    if !app.prefix && app.focus == Focus::Main && (app.pipes.on || app.file.is_some() || app.reviewing || app.on_overview()) {
         return local_keys(app, buf, area);
     }
     let lead = if app.prefix { "Now press" } else { "Ctrl-G then" };
@@ -1007,7 +1051,16 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 ("Backspace", "back to the last file"),
                 ("click", "open a path or link, in files and in the chat"),
             ];
-            let (name, file) = if app.prs.on { ("In a pull request", pr) } else { ("In a file", file) };
+            let pipe = [
+                ("Tab", "stages, log, what's in it"),
+                ("], [", "next and previous run"),
+                ("}, {", "next and previous pipeline"),
+                ("Enter", "a stage's log, or open and close a step"),
+                ("n, N", "next and previous error"),
+                ("A", "approve or reject"),
+                ("c, w, R", "ask Claude why it failed, web, refresh"),
+            ];
+            let (name, file) = if app.pipes.on { ("In a pipeline", pipe) } else if app.prs.on { ("In a pull request", pr) } else { ("In a file", file) };
             let a = popup(buf, all, 66, (keys.len() + file.len() + 7) as u16);
             put(buf, a, 0, 0, "After Ctrl-G", bold);
             let mut y = 1;
@@ -1026,6 +1079,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             put(buf, a, 0, y + 1, "Drag the dividers to resize. Any key closes this.", fg(DIM));
             None
         }
+        Dialog::Approve(a) => pipes::draw_approve(app, buf, all, a),
         Dialog::Vote { at, confirming, sending } => {
             prs::draw_vote(app, buf, all, *at, *confirming, *sending);
             None

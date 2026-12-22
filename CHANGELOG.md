@@ -4,6 +4,23 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.10.0 - 2026-12-22
+
+### Added
+
+- Pipelines from Azure DevOps, beside sessions and pull requests, with their past and current runs.
+- A run's stages, what each one is doing, and its logs. A failed stage opens at the error.
+- Approving and rejecting stages, once you've confirmed. It shows the build that's on the environment now
+  and what the new one would change, including anything it would take away.
+- What's in a run, compared with the last one that passed.
+- Asking Claude why a run failed, with the end of its log.
+- A notification when a stage needs your approval. This starts once you've opened Pipelines.
+
+### Changed
+
+- "Pull requests" is now "PRs" at the top of the list, to make room.
+- Errors from Azure DevOps show only what it said.
+
 ## 0.9.0 - 2026-12-22
 
 ### Changed

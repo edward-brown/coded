@@ -180,7 +180,7 @@ fn plain(s: &str) -> String {
 }
 
 /// Runs `az` and reads its JSON.
-fn az(args: &[&str]) -> Result<Value> {
+pub fn az(args: &[&str]) -> Result<Value> {
     let out = Command::new("az")
         .args(args)
         .args(["--only-show-errors", "-o", "json"])
@@ -192,7 +192,7 @@ fn az(args: &[&str]) -> Result<Value> {
         let said = String::from_utf8_lossy(&out.stderr);
         let line = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("az stopped without saying why");
         let line = line.trim_start_matches("ERROR: ");
-        bail!("{line}");
+        bail!("{}", without_json(line));
     }
     if out.stdout.iter().all(u8::is_ascii_whitespace) {
         return Ok(Value::Null);
@@ -200,11 +200,17 @@ fn az(args: &[&str]) -> Result<Value> {
     serde_json::from_slice(&out.stdout).context("az answered with something that isn't JSON")
 }
 
-fn text(v: &Value) -> String {
+/// `az rest` wraps what Azure DevOps said in the whole of its reply. This is only what it said.
+fn without_json(line: &str) -> String {
+    let reply = line.split_once("({").and_then(|(_, r)| serde_json::from_str::<Value>(&format!("{{{}", r.strip_suffix(')')?)).ok());
+    reply.and_then(|r| Some(r["message"].as_str()?.to_string())).unwrap_or(line.into())
+}
+
+pub fn text(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
-fn list<'a>(v: &'a Value) -> impl Iterator<Item = &'a Value> {
+pub fn list<'a>(v: &'a Value) -> impl Iterator<Item = &'a Value> {
     v.as_array().into_iter().flatten()
 }
 
@@ -358,7 +364,7 @@ fn read_threads(v: &Value) -> Vec<Thread> {
 }
 
 /// Git, without ever stopping to ask for a password in the middle of the screen.
-fn quiet_git(dir: &Path, args: &[&str]) -> Result<()> {
+pub fn quiet_git(dir: &Path, args: &[&str]) -> Result<()> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -373,11 +379,11 @@ fn quiet_git(dir: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn has(dir: &Path, commit: &str) -> bool {
+pub fn has(dir: &Path, commit: &str) -> bool {
     !commit.is_empty() && git(dir, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
 }
 
-fn one_line(dir: &Path, args: &[&str]) -> Result<String> {
+pub fn one_line(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&git(dir, args)?).trim().to_string())
 }
 
@@ -436,6 +442,12 @@ pub fn vote(r: &Remote, id: u64, vote: Vote) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn says_only_what_azure_said() {
+        assert_eq!(without_json(r#"Forbidden({"$id": "1", "message": "You can't (yet)."})"#), "You can't (yet).");
+        assert_eq!(without_json("Not (json)"), "Not (json)");
+    }
 
     #[test]
     fn reads_azure_addresses() {

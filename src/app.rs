@@ -1,4 +1,5 @@
 //! State, and what each key, click and background update does to it.
+mod pipes;
 mod prs;
 
 use crate::files::Tree;
@@ -25,6 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+pub use pipes::{Approve, LogRow, PipeNews, PipeTab, Pipes};
+#[cfg(test)]
+pub use pipes::Overview;
 pub use prs::{News, PrTab, Prs, REVIEW_SKILL};
 use prs::Then;
 
@@ -43,6 +47,7 @@ pub enum Msg {
     Diffs(PathBuf, Scope, Vec<FileDiff>),
     Tidied(usize, Vec<String>),
     News(News),
+    Pipes(PipeNews),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -74,6 +79,9 @@ pub enum Button {
     /// Pull requests, rather than sessions.
     PrList(bool),
     PrTab(PrTab),
+    PipeList,
+    PipeTab(PipeTab),
+    Approve,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -102,6 +110,7 @@ pub enum Dialog {
     Find(String),
     Tidy(Tidy),
     /// Which of `Vote::ALL`, and how far you've got.
+    Approve(Approve),
     Vote { at: usize, confirming: bool, sending: bool },
     Help,
     Quit,
@@ -387,6 +396,7 @@ pub struct App {
     pub reviewing: bool,
     pub reviews: HashMap<PathBuf, Review>,
     pub prs: Prs,
+    pub pipes: Pipes,
     /// Changes you've marked as seen, by `FileDiff::id`.
     pub seen: std::collections::HashSet<u64>,
     /// Tabs and switches as last drawn.
@@ -460,6 +470,7 @@ impl App {
         app.diffs = Some(diffs);
         app.prs.remote = Remote::of(&app.root);
         app.prs.jobs = app.prs.remote.clone().map(|r| prs::spawn_worker(app.root.clone(), r, app.tx.clone()));
+        app.pipes.jobs = app.prs.remote.clone().map(|r| pipes::spawn_pipes(app.root.clone(), r, app.tx.clone()));
         app.watch_current();
         (app, rx)
     }
@@ -479,6 +490,7 @@ impl App {
             reviewing: false,
             reviews: HashMap::new(),
             prs: Prs::default(),
+            pipes: Pipes::default(),
             seen: std::collections::HashSet::new(),
             buttons: vec![],
             change_list: vec![],
@@ -689,8 +701,13 @@ impl App {
 
     pub fn press(&mut self, b: Button) {
         match b {
-            Button::PrList(true) => self.show_prs(),
-            Button::PrList(false) => self.leave_prs(),
+            Button::PrList(on) => {
+                self.leave_pipes();
+                if on { self.show_prs() } else { self.leave_prs() }
+            }
+            Button::PipeList => self.show_pipes(),
+            Button::PipeTab(t) => self.show_pipe_tab(t),
+            Button::Approve => self.start_approving(),
             Button::PrTab(t) => self.show_pr_tab(t),
             // Reading a pull request's list of files doesn't mean leaving its overview.
             Button::Side(Side::Changes) if self.prs.on => self.side = Side::Changes,
@@ -834,6 +851,7 @@ impl App {
                 }
             }
             Msg::News(n) => self.news(n),
+            Msg::Pipes(n) => self.pipe_news(n),
             Msg::Tidied(gone, problems) => {
                 let said = match (gone, problems.first()) {
                     (1, None) => "Removed 1 worktree. Its branch is still there.".into(),
@@ -932,7 +950,7 @@ impl App {
     fn alert(&self, was: &HashMap<String, Live>) {
         for (id, l) in self.live.iter().filter(|_| self.alerts) {
             let stopped = l.status != Status::Working && was.get(id).is_some_and(|w| w.status == Status::Working);
-            let looking = self.focused && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
+            let looking = self.focused && !self.pipes.on && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
             if stopped
                 && !looking
                 && let Some(s) = self.all.iter().find(|s| &s.id == id)
@@ -944,6 +962,9 @@ impl App {
 
     /// Something on screen is moving, so it needs drawing again soon.
     pub fn animating(&self) -> bool {
+        if self.pipes.on {
+            return self.pipes.moving();
+        }
         !self.hide_side && !self.prs.on && self.sessions.iter().any(|s| self.status(&s.id) == Status::Working)
     }
 
@@ -1027,6 +1048,7 @@ impl App {
     }
 
     pub fn select(&mut self, id: String, open: bool) {
+        self.leave_pipes();
         self.leave_prs();
         self.selected = Some(id);
         self.reveal_selected();
@@ -1264,6 +1286,7 @@ impl App {
     /// Called about once a second: picks up edits Claude makes to the file on screen.
     pub fn tick(&mut self) {
         self.tick_prs();
+        self.tick_pipes();
         if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6)) {
             self.toast = None;
         }
@@ -1288,6 +1311,7 @@ impl App {
             }
             Some(Dialog::Comment(t)) => t.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             Some(Dialog::Find(t)) => t.extend(text.chars().filter(|c| !c.is_control())),
+            Some(Dialog::Approve(a)) if a.typing => a.comment.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             Some(Dialog::New(n)) if n.field == Field::Description => n.description.extend(text.chars().filter(|c| !c.is_control())),
             Some(Dialog::New(n)) => {
                 n.ticket = text.chars().filter(char::is_ascii_digit).take(7).collect();
@@ -1297,6 +1321,7 @@ impl App {
             Some(_) => {}
             None => {
                 if self.file.is_none()
+                    && !self.pipes.on
                     && !self.reviewing
                     && !self.on_overview()
                     && let Some(t) = self.selected.as_ref().and_then(|id| self.terms.get(id))
@@ -1314,10 +1339,16 @@ impl App {
         let ctrl_g = k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char('g');
         if std::mem::take(&mut self.prefix) {
             // Ctrl-G twice sends one to Claude, which uses it for "open in editor".
-            return if ctrl_g { self.pane_key(k) } else { self.command(k) };
+            return match ctrl_g {
+                true if self.pipes.on => {}
+                true => self.pane_key(k),
+                false => self.command(k),
+            };
         }
         if ctrl_g {
             self.prefix = true;
+        } else if self.pipes.on {
+            self.pipe_key(k);
         } else if self.focus == Focus::Files {
             self.files_key(k);
         } else {
@@ -1326,6 +1357,10 @@ impl App {
     }
 
     fn command(&mut self, k: KeyEvent) {
+        // Most of these are about sessions, so go back to them first.
+        if self.pipes.on && !matches!(k.code, KeyCode::Char('l' | 'b' | 'm' | '?' | 'q' | 't')) {
+            self.leave_pipes();
+        }
         match k.code {
             KeyCode::Char(c @ '1'..='9') => {
                 let i = c as usize - '1' as usize;
@@ -1335,6 +1370,8 @@ impl App {
             }
             KeyCode::Char('c') => self.show_chat(),
             KeyCode::Char('d') => self.show_changes_tab(),
+            KeyCode::Char('l') if self.pipes.on => self.leave_pipes(),
+            KeyCode::Char('l') => self.show_pipes(),
             KeyCode::Char('r') if self.prs.on => self.leave_prs(),
             KeyCode::Char('r') => self.show_prs(),
             KeyCode::Char('o') if self.prs.on => self.show_pr_tab(PrTab::Overview),
@@ -1760,6 +1797,9 @@ impl App {
 
     fn dialog_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if !ctrl && self.approve_key(k) {
+            return;
+        }
         if k.code == KeyCode::Esc || (ctrl && k.code == KeyCode::Char('c')) {
             self.dialog = None;
             return;
@@ -1826,6 +1866,7 @@ impl App {
             },
             Some(Dialog::Help) => self.dialog = None,
             Some(Dialog::Vote { .. }) => self.vote_key(k),
+            Some(Dialog::Approve(_)) => {}
             Some(Dialog::Tidy(t)) => {
                 let Some(items) = t.items.as_mut().filter(|_| !t.removing) else { return };
                 let removable = |c: &Candidate| !matches!(c.state, State::Keep(_));
@@ -1923,6 +1964,9 @@ impl App {
             MouseEventKind::ScrollDown => 3,
             _ => 0,
         };
+        if self.pipes.on {
+            return self.pipe_mouse(at, click, wheel);
+        }
         if sessions.contains(at) && self.prs.on {
             if click && let Some(Some(id)) = self.prs.drawn.get((m.row - sessions.y) as usize).copied() {
                 self.select_pr(Some(id));

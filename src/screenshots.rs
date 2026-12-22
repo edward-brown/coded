@@ -112,7 +112,7 @@ fn check(name: &str, app: &mut App) {
     for _ in 0..2 {
         terminal.draw(|f| ui::draw(app, f, true)).unwrap();
     }
-    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview()) || app.dialog.is_some()).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.pipes.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
     let path = Path::new(OUT).join(format!("{name}.svg"));
     if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
@@ -592,3 +592,165 @@ public sealed class CheckoutService(IPayments payments, IGiftCards giftCards)
     }
 }
 ";
+
+/// The demo with pipelines on show: a deploy that's waiting for you, and an earlier one that failed.
+fn demo_pipes(name: &str) -> Demo {
+    use crate::app::{Overview, PipeNews};
+    use crate::pipes::*;
+    let mut d = demo_prs(name);
+    let (app, now) = (&mut d.app, crate::app::now());
+    let minutes = |m: i64| now - m * 60 - 20;
+    let run = |id: u64, pipeline: u64, number: &str, state, ago: i64| Run {
+        id,
+        pipeline,
+        number: number.into(),
+        state,
+        branch: "main".into(),
+        commit: format!("commit-{id}"),
+        by: "Priya Shah".into(),
+        started: minutes(ago),
+        finished: if state == State::Running { 0 } else { minutes(ago - 30) },
+    };
+    let step = |stage: &str, name: &str, state, secs: i64, log| Step {
+        id: format!("{stage}-{name}"),
+        job: "Deploy".into(),
+        name: name.into(),
+        state,
+        started: minutes(40),
+        finished: if state == State::Running { 0 } else { minutes(40) + secs },
+        log,
+    };
+    let stage = |name: &str, state, secs: i64, steps: Vec<Step>| Stage {
+        key: name.into(),
+        name: name.into(),
+        state,
+        started: if secs > 0 { now - secs } else { 0 },
+        finished: if secs > 0 && state != State::Running { now } else { 0 },
+        approvals: if state == State::Waiting { vec![Approval { id: format!("ask-{name}"), yours: Some(true), since: minutes(38) }] } else { vec![] },
+        steps,
+        error: if state == State::Failed { "The command timed out after 120 seconds".into() } else { String::new() },
+    };
+    use State::*;
+    let working = vec![step("h", "Download the build", Passed, 18, None), step("h", "Update the database", Running, 0, None), step("h", "Deploy the site", NotStarted, 0, None)];
+    let live = vec![
+        stage("Clean workspace", Passed, 12, vec![]),
+        stage("Test 1", Passed, 401, vec![]),
+        stage("Test 2", Passed, 415, vec![]),
+        stage("Demo", Passed, 422, vec![]),
+        stage("Northside Books", Waiting, 0, vec![]),
+        stage("Mill Lane Books", Waiting, 0, vec![]),
+        stage("Harbour Books", Running, 134, working),
+        stage("Shared services", NotStarted, 0, vec![]),
+    ];
+    let broken = vec![
+        step("m", "Download the build", Passed, 18, None),
+        step("m", "Check the settings", Passed, 9, None),
+        step("m", "Update the database", Failed, 151, Some(12)),
+        step("m", "Deploy the site", Skipped, 0, None),
+    ];
+    let failed = vec![stage("Clean workspace", Passed, 12, vec![]), stage("Test 1", Passed, 390, vec![]), stage("Mill Lane Books", Failed, 189, broken)];
+    let names = ["Build", "Deploy to production", "Deploy to testing", "PR build", "Update settings"];
+    let deploys = vec![run(87, 2, "20261222.2", Running, 64), run(86, 2, "20261220.1", Passed, 2900), run(85, 2, "20261217.1", Failed, 7300), run(84, 2, "20261213.1", Passed, 13000), run(83, 2, "20261210.3", Cancelled, 17300)];
+    let mut recent = vec![run(90, 1, "4.13.0", Running, 3), run(89, 4, "20261222.7", Passed, 22), run(88, 3, "20261222.1", Passed, 185), run(70, 5, "20261221.1", Failed, 1500)];
+    recent.extend(deploys.clone());
+    recent.sort_by_key(|r| std::cmp::Reverse(r.id));
+    let pipelines = names.iter().enumerate().map(|(i, n)| Pipeline { id: i as u64 + 1, name: (*n).into() }).collect();
+    app.handle(Msg::Pipes(PipeNews::Overview(Ok(Overview { pipelines, recent, live: vec![(87, live)] }))));
+    app.press(Button::PipeList);
+    app.handle(Msg::Pipes(PipeNews::Runs(2, Ok(deploys))));
+    app.handle(Msg::Pipes(PipeNews::Stages(85, Ok(failed))));
+    let build = |n: &str| Build { number: n.into(), branch: "main".into(), commit: n.into() };
+    app.handle(Msg::Pipes(PipeNews::Build(87, Ok(build("4.12.0")))));
+    app.handle(Msg::Pipes(PipeNews::Build(85, Ok(build("4.11.1")))));
+    let change = |pr: &str, title: &str, author: &str| Change { pr: pr.into(), title: title.into(), author: author.into() };
+    let added = vec![change("412", "214: Gift cards at checkout", "Priya Shah"), change("409", "231: Faster search", "Tom Reed"), change("398", "240: Email receipts", "Alex Hill")];
+    for (stage, was) in [("Northside Books", "4.11.2"), ("Mill Lane Books", "4.11.0")] {
+        let i = Inside { was: build(was), now: build("4.12.0"), added: added.clone(), lost: vec![], migrations: vec!["AddGiftCards".into(), "IndexOrders".into()] };
+        app.handle(Msg::Pipes(PipeNews::Inside(87, Some(stage.into()), Ok(Some(i)))));
+    }
+    let line = |mark, text: &str| (mark, text.to_string());
+    let log = vec![
+        line(Mark::Heading, "Starting: Update the database"),
+        line(Mark::Plain, "Applying AddWishLists"),
+        line(Mark::Plain, "Applying IndexCustomers"),
+        line(Mark::Plain, "Creating index IX_Customers_Email"),
+        line(Mark::Warning, "Waiting for a lock on Customers"),
+        line(Mark::Error, "The command timed out after 120 seconds"),
+        line(Mark::Plain, "IndexCustomers was rolled back"),
+        line(Mark::Error, "The step exited with code 1"),
+    ];
+    app.handle(Msg::Pipes(PipeNews::Log(85, 12, Ok(log))));
+    d
+}
+
+#[test]
+fn screenshots_pipelines() {
+    check("pipelines", &mut demo_pipes("pipes").app);
+}
+
+#[test]
+fn screenshots_pipeline_approval() {
+    let mut d = demo_pipes("pipes-approve");
+    press(&mut d.app, &[KeyCode::Char('A'), KeyCode::Enter]);
+    check("pipeline-approval", &mut d.app);
+}
+
+#[test]
+fn screenshots_pipeline_log() {
+    let mut d = demo_pipes("pipes-log");
+    d.app.select_run(Some(85));
+    press(&mut d.app, &[KeyCode::Enter]);
+    check("pipeline-log", &mut d.app);
+}
+
+#[test]
+fn approves_only_after_you_say_yes() {
+    use crate::app::PipeNews;
+    let mut d = demo_pipes("pipes-yes");
+    let app = &mut d.app;
+    let now = |app: &App| match &app.dialog {
+        Some(Dialog::Approve(a)) => Some((a.items.iter().map(|i| i.ticked).collect::<Vec<_>>(), a.asking, a.sending)),
+        _ => None,
+    };
+    // It starts on the stage that's waiting for you, with only that one ticked.
+    press(app, &[KeyCode::Char('A')]);
+    assert_eq!(now(app), Some((vec![true, false], None, false)));
+    // Nothing but y sends it, and y does nothing until it has asked.
+    press(app, &[KeyCode::Char('y'), KeyCode::Enter, KeyCode::Enter, KeyCode::Char(' ')]);
+    assert_eq!(now(app), Some((vec![true, false], Some(true), false)));
+    press(app, &[KeyCode::Esc]);
+    assert_eq!(now(app), Some((vec![true, false], None, false)));
+    // Typing a comment with a y in it isn't a yes either.
+    press(app, &[KeyCode::Enter, KeyCode::Char('n'), KeyCode::Char('c'), KeyCode::Char('y'), KeyCode::Enter]);
+    assert_eq!(now(app), Some((vec![true, false], None, false)));
+    // With nothing ticked there's nothing to ask.
+    press(app, &[KeyCode::Char(' '), KeyCode::Enter]);
+    assert_eq!(now(app), Some((vec![false, false], None, false)));
+    press(app, &[KeyCode::Char(' '), KeyCode::Char('X'), KeyCode::Char('y')]);
+    assert_eq!(now(app), Some((vec![true, false], Some(false), true)));
+    app.handle(Msg::Pipes(PipeNews::Answered { run: 87, approve: false, done: vec!["Northside Books".into()], problem: None }));
+    assert!(now(app).is_none());
+    // A run that isn't waiting has nothing to approve.
+    app.select_run(Some(85));
+    press(app, &[KeyCode::Char('A')]);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn pipelines_leave_your_session_where_it_was() {
+    let mut d = demo_pipes("pipes-back");
+    let app = &mut d.app;
+    assert_eq!((app.pipes.all_for_you(), app.pipes.run), (2, Some(87)));
+    let s = screen(app);
+    assert!(s.contains("Pipelines 2") && s.contains("Update the database, step 2 of 3"));
+    // A failed stage opens at its first error, and Esc goes back a step at a time.
+    app.select_run(Some(85));
+    press(app, &[KeyCode::Tab]);
+    assert!(matches!(app.pipes.log_rows()[app.pipes.row], crate::app::LogRow::Line(2, 5)));
+    press(app, &[KeyCode::Char('n')]);
+    assert!(matches!(app.pipes.log_rows()[app.pipes.row], crate::app::LogRow::Line(2, 7)));
+    press(app, &[KeyCode::Esc, KeyCode::Esc]);
+    assert!(!app.pipes.on && !app.prs.on);
+    assert_eq!(app.selected.as_deref(), Some("a"));
+    assert!(screen(app).contains("Pipelines 2"));
+}

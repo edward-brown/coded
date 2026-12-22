@@ -5,6 +5,7 @@ mod files;
 mod markdown;
 mod naming;
 mod paths;
+mod pipes;
 mod prs;
 mod repo;
 mod review;
