@@ -205,7 +205,7 @@ impl App {
 
     /// What's waiting for you, then what you're likely to want next.
     fn to_start_with(&self) -> Vec<Found> {
-        let asking = |f: &Found| matches!(&f.go, Go::Session(id) if self.status(id) == Status::Asking);
+        let asking = |f: &Found| matches!(&f.go, Go::Session(id) if self.status(id) == Status::Asking || self.sessions.iter().any(|s| s.id == *id && self.wants_reply(s)));
         let (mut all, rest): (Vec<Found>, Vec<Found>) = self.any_sessions().into_iter().partition(asking);
         let waiting = |f: &Found| matches!(f.go, Go::Pipeline(id) if self.pipes.pipeline_state(id) == Some(crate::pipes::State::Waiting));
         all.extend(self.any_pipelines().into_iter().filter(waiting));

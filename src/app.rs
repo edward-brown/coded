@@ -119,6 +119,9 @@ pub struct Picker {
     pub busy: bool,
 }
 
+/// A question older than this, in seconds, has probably been dealt with.
+const WANTS_REPLY: i64 = 86400;
+
 pub enum Dialog {
     Any(Any),
     Pick(Picker),
@@ -235,6 +238,8 @@ pub enum Entry {
     Ticket { ticket: String, name: String, count: usize, open: bool, selected: bool },
     /// Which session, and whether it's under its ticket.
     Session { at: usize, filed: bool },
+    /// What the session above it wants to know.
+    Question(usize),
 }
 
 /// What the mouse button is holding.
@@ -619,19 +624,31 @@ impl App {
         }
     }
 
-    /// Working, or stuck until you answer.
+    /// Claude stopped on a question lately, and you haven't answered. It isn't stuck, unlike `Status::Asking`.
+    pub fn wants_reply(&self, s: &Session) -> bool {
+        let over = self.work.get(&s.ticket).is_some_and(|w| w.merged);
+        s.asked.is_some() && !s.archived && !over && matches!(self.status(&s.id), Status::Ready | Status::Closed) && now() - s.last_active < WANTS_REPLY
+    }
+
+    /// Working, or waiting for you.
     fn is_live(&self, id: &str) -> bool {
-        matches!(self.status(id), Status::Working | Status::Asking)
+        matches!(self.status(id), Status::Working | Status::Asking) || self.sessions.iter().any(|s| s.id == id && self.wants_reply(s))
     }
 
     /// The session list as drawn: what's happening now, then everything else under its ticket.
     pub fn entries(&self) -> Vec<Entry> {
         let with = |want| (0..self.sessions.len()).filter(move |i| self.status(&self.sessions[*i].id) == want);
-        let live: Vec<usize> = with(Status::Asking).chain(with(Status::Working)).collect();
+        let wants = (0..self.sessions.len()).filter(|i| self.wants_reply(&self.sessions[*i]));
+        let live: Vec<usize> = with(Status::Asking).chain(wants).chain(with(Status::Working)).collect();
         let mut rows = Vec::new();
         if !live.is_empty() {
             rows.push(Entry::Heading("Happening now"));
-            rows.extend(live.iter().map(|at| Entry::Session { at: *at, filed: false }));
+            for at in &live {
+                rows.push(Entry::Session { at: *at, filed: false });
+                if self.wants_reply(&self.sessions[*at]) {
+                    rows.push(Entry::Question(*at));
+                }
+            }
         }
         let rest: Vec<usize> = (0..self.sessions.len()).filter(|i| !live.contains(i)).collect();
         if !live.is_empty() && !rest.is_empty() {
@@ -956,7 +973,6 @@ impl App {
         self.live_failed = live.is_none();
         let first = !std::mem::replace(&mut self.live_known, true);
         let was = std::mem::replace(&mut self.live, live.unwrap_or_default());
-        self.alert(&was);
         // At the start there's no telling how long they've been working.
         if !first {
             self.spot_replies(&was);
@@ -991,6 +1007,7 @@ impl App {
         }
         found.extend(self.fresh.iter().cloned());
         self.all = found;
+        self.alert(&was);
         self.relist();
         let now: HashMap<&str, &Path> = self.sessions.iter().map(|s| (s.id.as_str(), s.worktree.as_path())).collect();
         self.pinned.retain(|id, (_, from)| now.get(id.as_str()).is_some_and(|w| w == from));
@@ -1023,7 +1040,11 @@ impl App {
                 && !looking
                 && let Some(s) = self.all.iter().find(|s| &s.id == id)
             {
-                alerts::notify(&s.title, if l.status == Status::Asking { "Claude needs an answer" } else { "Claude has finished" });
+                alerts::notify(&s.title, &match &s.asked {
+                    _ if l.status == Status::Asking => "Claude needs an answer".to_string(),
+                    Some(question) => question.clone(),
+                    None => "Claude has finished".into(),
+                });
             }
         }
     }
@@ -1241,6 +1262,7 @@ impl App {
             worktree: dir.clone(),
             last_active: now(),
             said: None,
+            asked: None,
         };
         self.fresh.push(s.clone());
         self.sessions.insert(0, s);
@@ -2082,7 +2104,7 @@ impl App {
             let row = self.session_scroll + (m.row - sessions.y) as usize;
             if click && row < entries.len() {
                 match entries.swap_remove(row) {
-                    Entry::Session { at, .. } => self.select(self.sessions[at].id.clone(), true),
+                    Entry::Session { at, .. } | Entry::Question(at) => self.select(self.sessions[at].id.clone(), true),
                     Entry::Ticket { ticket, .. } => self.click_ticket(ticket),
                     Entry::Heading(_) => {}
                 }
@@ -2283,9 +2305,10 @@ fn spawn_scanner(root: PathBuf, first: Vec<Worktree>, tx: Sender<Msg>) {
             if round % 3 == 2 {
                 worktrees = repo::worktrees(&root).unwrap_or(worktrees);
             }
+            // Asked for first, so that once Claude has stopped, its last message is there to read.
+            let live = sessions::live();
             let sessions = scanner.scan(&worktrees);
             let work = tracker.look(&worktrees, &sessions);
-            let live = sessions::live();
             if tx.send(Msg::Scan { worktrees: worktrees.clone(), sessions, live, work }).is_err() {
                 return;
             }

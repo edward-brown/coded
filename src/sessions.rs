@@ -3,6 +3,7 @@
 //! Which sessions are running comes from `claude agents --json`, a supported interface. Titles and
 //! worktrees come from the transcript files, whose format can change between Claude Code versions,
 //! so every field read from them is optional.
+use crate::question;
 use crate::naming::{self, Kind};
 use crate::repo::Worktree;
 use serde_json::Value;
@@ -40,6 +41,8 @@ pub struct Session {
     pub last_active: i64,
     /// The last thing you said to it, and when.
     pub said: Option<(i64, String)>,
+    /// The question Claude's last message ended on, if it did.
+    pub asked: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +67,7 @@ struct Transcript {
     claude_skill: Option<(Kind, String)>,
     last_prompt_at: i64,
     said: String,
+    asked: Option<String>,
     prompt: Option<String>,
     first_cwd: Option<String>,
     cwd: Option<String>,
@@ -187,6 +191,7 @@ impl Transcript {
                         self.last_active = self.last_active.max(t);
                         if v["origin"]["kind"] == "human" {
                             self.last_prompt_at = t;
+                            self.asked = None;
                             self.said = what_you_said(&v["message"]["content"], 60);
                         }
                     }
@@ -197,7 +202,12 @@ impl Transcript {
                     self.typed_skill = Some(skill);
                 }
                 for c in v["message"]["content"].as_array().into_iter().flatten() {
+                    if kind == "assistant" && c["type"] == "text" {
+                        self.asked = c["text"].as_str().and_then(question::asked);
+                    }
                     if c["type"] == "tool_use" {
+                        // There's more to come.
+                        self.asked = None;
                         let i = &c["input"];
                         if c["name"] == "Skill"
                             && let Some(k) = i["skill"].as_str().and_then(Kind::from_skill)
@@ -255,7 +265,7 @@ impl Transcript {
             .unwrap_or_else(|| "Untitled session".into());
         // Rider marks an archived session by its name.
         let archived = self.agent_name.as_ref().or(self.custom_title.as_ref()).is_some_and(|n| n.starts_with(ARCHIVED));
-        Some(Session { id, title: tidy(&title), ticket: String::new(), about: String::new(), kind: None, archived, start_dir, worktree, last_active: self.last_active, said: (self.last_prompt_at > 0).then(|| (self.last_prompt_at, self.said.clone())) })
+        Some(Session { id, title: tidy(&title), ticket: String::new(), about: String::new(), kind: None, archived, start_dir, worktree, last_active: self.last_active, asked: self.asked.clone(), said: (self.last_prompt_at > 0).then(|| (self.last_prompt_at, self.said.clone())) })
     }
 }
 
@@ -443,6 +453,21 @@ mod tests {
         assert_eq!(l["b"].status, Status::Ready);
         assert_eq!(l["c"].status, Status::Asking);
         assert!(parse_live(b"nope").is_none());
+    }
+
+    #[test]
+    fn knows_when_claude_ended_on_a_question() {
+        let line = |kind: &str, content: Value| serde_json::json!({"type": kind, "cwd": "/r", "timestamp": "2026-12-22T10:00:00.000Z", "origin": {"kind": "human"}, "message": {"content": content}}).to_string();
+        let text = |t: &str| line("assistant", serde_json::json!([{"type": "text", "text": t}]));
+        let asked = |lines: &[String]| {
+            let mut t = Transcript::default();
+            lines.iter().for_each(|l| t.line(l));
+            t.asked
+        };
+        assert_eq!(asked(&[text("Done. Shall I go on?")]).as_deref(), Some("Shall I go on?"));
+        assert_eq!(asked(&[text("Shall I?"), text("I'll go on.")]), None);
+        assert_eq!(asked(&[text("Shall I?"), line("assistant", serde_json::json!([{"type": "tool_use", "name": "Bash", "input": {}}]))]), None);
+        assert_eq!(asked(&[text("Shall I?"), line("user", "Yes".into())]), None);
     }
 
     #[test]

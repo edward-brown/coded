@@ -660,6 +660,7 @@ impl App {
             worktree: dir.clone(),
             last_active: now(),
             said: None,
+            asked: None,
         };
         self.fresh.push(s.clone());
         self.sessions.insert(0, s);

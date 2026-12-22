@@ -41,7 +41,7 @@ pub fn draw(app: &App, buf: &mut Buffer, all: Rect, a: &Any) -> Position {
         put(buf, line, 1, 0, f.sort.name(), fg(FAINT));
         let (mark, colour) = match &f.go {
             Go::Session(id) => {
-                let (glyph, _, colour) = look(app.status(id), app.frame);
+                let (glyph, _, colour) = app.sessions.iter().find(|s| s.id == *id).map_or(("", "", DIM), |s| look_at(app, s));
                 (glyph, colour)
             }
             Go::Pr(id) => app.prs.list.iter().flatten().find(|p| p.id == *id).map_or(("", DIM), |p| prs::mark(app, p)),

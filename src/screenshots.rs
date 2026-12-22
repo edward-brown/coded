@@ -88,6 +88,7 @@ fn demo(name: &str) -> Demo {
         // Half a minute in, so the age can't tick over while drawing.
         last_active: now - minutes * 60 - 30,
         said: None,
+        asked: None,
     };
     app.sessions = vec![
         session("a", "214 - Gift cards - Implement", Some(Kind::Implement), &gift, 2),
@@ -405,6 +406,28 @@ fn screenshots_chats() {
     d.app.live_known = false;
     press(&mut d.app, &[KeyCode::Enter]);
     assert_eq!(d.app.current().map(|s| s.id.as_str()), Some("h"));
+}
+
+#[test]
+fn screenshots_question() {
+    let mut d = demo("question");
+    let ask = |a: &mut App, q: Option<&str>| a.sessions.iter_mut().find(|s| s.id == "a").unwrap().asked = q.map(String::from);
+    ask(&mut d.app, Some("Shall I start phase 3?"));
+    // Up with what's happening, between the one that's stuck and the one that's working.
+    let ids: Vec<&str> = d.app.numbered().iter().map(|at| d.app.sessions[*at].id.as_str()).collect();
+    assert_eq!(ids[..3], ["c", "a", "b"]);
+    d.app.command(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    check("question", &mut d.app);
+    // Not once it's working again, or a day later, or when the ticket is merged.
+    d.app.live.get_mut("a").unwrap().status = Status::Working;
+    assert!(!d.app.wants_reply(&d.app.sessions[0]));
+    d.app.live.get_mut("a").unwrap().status = Status::Ready;
+    d.app.work.get_mut("214").unwrap().merged = true;
+    assert!(!d.app.wants_reply(&d.app.sessions[0]));
+    d.app.work.get_mut("214").unwrap().merged = false;
+    assert!(d.app.wants_reply(&d.app.sessions[0]));
+    d.app.sessions[0].last_active -= 100_000;
+    assert!(!d.app.wants_reply(&d.app.sessions[0]));
 }
 
 #[test]

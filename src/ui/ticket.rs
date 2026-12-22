@@ -147,7 +147,7 @@ fn lines(app: &App, t: &Ticket) -> Vec<Line> {
     let numbers = app.numbered();
     for s in sessions {
         let n = numbers.iter().position(|at| app.sessions[*at].id == s.id).filter(|n| *n < 9);
-        let (_, state, colour) = look(app.status(&s.id), app.frame);
+        let (_, state, colour) = look_at(app, s);
         let state = if state.is_empty() { String::new() } else { format!("{state}, ") };
         let name = s.kind.map_or(s.title.clone(), |k| k.label().into());
         out.push(Line {

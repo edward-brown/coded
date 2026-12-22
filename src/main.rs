@@ -11,6 +11,7 @@ mod paths;
 mod pipes;
 mod plan;
 mod prs;
+mod question;
 mod repo;
 mod review;
 #[cfg(test)]

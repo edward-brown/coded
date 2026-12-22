@@ -361,7 +361,7 @@ mod tests {
         }
         let session = |ticket: &str| Session {
             id: "a".into(), title: "t".into(), ticket: ticket.into(), about: String::new(), kind: None, archived: false,
-            start_dir: dir.clone(), worktree: trees[1].path.clone(), last_active: 0, said: None,
+            start_dir: dir.clone(), worktree: trees[1].path.clone(), last_active: 0, said: None, asked: None,
         };
         let sessions = [session("219"), session("220"), session("")];
         let found = Tracker::default().look(&trees, &sessions);

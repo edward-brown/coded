@@ -307,6 +307,11 @@ fn look(s: Status, frame: usize) -> (&'static str, &'static str, Color) {
     }
 }
 
+/// The same for a session, which may have stopped on a question.
+fn look_at(app: &App, s: &Session) -> (&'static str, &'static str, Color) {
+    if app.wants_reply(s) { ("…", "ended on a question", RESEARCH) } else { look(app.status(&s.id), app.frame) }
+}
+
 pub fn age(secs: i64) -> String {
     match secs.max(0) {
         s if s < 60 => "now".into(),
@@ -328,9 +333,18 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
     let head = inset(area, 1);
     let end = prs::draw_switch(app, buf, head);
     let asking = app.sessions.iter().filter(|s| app.status(&s.id) == Status::Asking).count();
-    let asking = if asking > 0 { format!("? {asking} asking") } else { String::new() };
-    if end + 2 + width(&asking) <= head.width {
-        put_right(buf, head, 0, &asking, fg(AMBER));
+    let wanting = app.sessions.iter().filter(|s| app.wants_reply(s)).count();
+    // Both need fewer words to fit.
+    let (asking, wanting) = match (asking, wanting) {
+        (0, 0) => Default::default(),
+        (a, 0) => (format!("? {a} asking"), String::new()),
+        (0, 1) => (String::new(), "… 1 question".into()),
+        (0, w) => (String::new(), format!("… {w} questions")),
+        (a, w) => (format!("? {a}  "), format!("… {w}")),
+    };
+    if end + 2 + width(&asking) + width(&wanting) <= head.width {
+        let x = put(buf, head, head.width - width(&asking) - width(&wanting), 0, &asking, fg(AMBER));
+        put(buf, head, x, 0, &wanting, fg(RESEARCH));
     }
     if app.sessions.is_empty() {
         let text = if app.archived_count > 0 {
@@ -386,6 +400,14 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
                 }
                 continue;
             }
+            Entry::Question(at) => {
+                let s = &app.sessions[*at];
+                if app.selected.as_ref() == Some(&s.id) {
+                    fill(buf, line, lit);
+                }
+                put(buf, text, 4, 0, &fit(s.asked.as_deref().unwrap_or(""), text.width.saturating_sub(4)), fg(SOFT));
+                continue;
+            }
             Entry::Session { at, filed } => (&app.sessions[*at], *filed),
         };
         number += 1;
@@ -394,7 +416,7 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
             fill(buf, line, lit);
         }
         let x = if filed { 2 } else { 0 };
-        let (glyph, _, colour) = look(app.status(&s.id), app.frame);
+        let (glyph, _, colour) = look_at(app, s);
         put(buf, text, x, 0, &if number < 10 { number.to_string() } else { String::new() }, fg(FAINT));
         put(buf, text, x + 2, 0, glyph, fg(colour).add_modifier(Modifier::BOLD));
         let age = age(now - s.last_active);
@@ -892,7 +914,7 @@ fn draw_chat(app: &App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Pos
         put(buf, area, 1, 1, "Ctrl-G n starts a session.", fg(DIM));
         return None;
     };
-    let (_, state, colour) = look(app.status(&s.id), app.frame);
+    let (_, state, colour) = look_at(app, s);
     // A pull request's own title and tabs are there already.
     let title = if app.prs.on { Rect { width: 0, ..title } } else { title };
     let x = put(buf, title, 0, 0, &fit_name(s, title.width.saturating_sub(width(state) + 2)), fg(if s.kind.is_some() { name_colour(s) } else { WHITE }).add_modifier(Modifier::BOLD));

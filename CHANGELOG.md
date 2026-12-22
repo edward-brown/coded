@@ -4,6 +4,13 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.19.0 - 2026-12-22
+
+### Added
+
+- Sessions where Claude's last message ended on a question are marked `…` and listed under Happening now,
+  with the question. Notifications say what it is too.
+
 ## 0.18.0 - 2026-12-22
 
 ### Added

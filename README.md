@@ -176,7 +176,7 @@ Pick a skill, type the ticket number and press Enter. Claude starts with that sk
 ### Alerts
 
 You get a desktop notification when a session finishes or needs an answer, unless you're looking at
-it. `coded --no-alerts` turns them off.
+it. If Claude finished on a question, the notification says what it is. `coded --no-alerts` turns them off.
 
 ### Viewing files
 
@@ -408,6 +408,12 @@ squashed. Pick some and press Enter to remove them.
 
 - A turning spinner means Claude is working. `?` means it has asked you something, or needs permission,
   and can't carry on until you answer. Sessions that have finished or aren't running have no mark.
+- `…` means Claude stopped, but its last message ended on a question, which is shown underneath. This goes
+  when you reply, when its ticket is merged, or after a day. It's worked out from the words, so it can be
+  wrong either way.
+
+![A session that stopped on "Shall I start phase 3?", listed between one that's stuck and one that's working](docs/screenshots/question.svg)
+
 - `▸` and `▾` open and close a ticket. The number beside a closed one is how many sessions it holds.
 - `new` and `edited` files, and the green bars, compare the worktree with the commit where it
   branched from the main branch. Uncommitted work is included.
@@ -477,6 +483,7 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/diff.rs` | comparing files |
 | `src/plan.rs`, `src/app/ticket.rs`, `src/ui/ticket.rs` | how far a ticket has got, and its page |
 | `src/chats.rs`, `src/app/chats.rs`, `src/ui/chats.rs` | searching old chats |
+| `src/question.rs` | spotting when Claude ends on a question |
 | `src/since.rs`, `src/app/replies.rs` | what has changed since you replied |
 | `src/review.rs` | the list of changes, what you've seen and comments |
 | `src/prs.rs` | pull requests from Azure DevOps |
