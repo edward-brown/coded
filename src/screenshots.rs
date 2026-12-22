@@ -22,7 +22,11 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
-const SIZE: Size = Size { width: 132, height: 36 };
+const SIZE: Size = Size { width: 144, height: 36 };
+/// A cell's width and height, and the space around the edge.
+const W: f32 = 8.4;
+const H: f32 = 21.0;
+const PAD: f32 = 16.0;
 const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/screenshots");
 
 struct Demo {
@@ -149,9 +153,12 @@ fn screenshots_tour() {
         (screenshots_follow_up, "follow-up", "Then see which of those lines have changed"),
         (screenshots_pipelines, "pipelines", "Approve the deploy without leaving"),
     ];
+    // The caption goes underneath.
+    let (width, top) = ((SIZE.width as f32 * W + PAD * 2.0).round(), (SIZE.height as f32 * H + PAD * 2.0).round());
+    let height = top + 56.0;
     let (n, total) = (frames.len(), frames.len() * EACH);
     let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1133 736\" width=\"1133\" height=\"736\" \
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" height=\"{height}\" \
          font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace\" font-size=\"14\">\n<style>\n\
          .f {{ opacity: 0; animation: turn {total}s infinite }}\n\
          .f0 {{ opacity: 1; animation-name: first }}\n\
@@ -165,17 +172,17 @@ fn screenshots_tour() {
         writeln!(out, ".f{i} {{ animation-delay: {}s }}", i * EACH).unwrap();
     }
     // Anyone who has asked for less movement gets the first picture.
-    out += "@media (prefers-reduced-motion: reduce) { .f { animation: none } }\n</style>\n<rect width=\"1133\" height=\"736\" rx=\"8\" fill=\"#15171c\"/>\n";
+    writeln!(out, "@media (prefers-reduced-motion: reduce) {{ .f {{ animation: none }} }}\n</style>\n<rect width=\"{width}\" height=\"{height}\" rx=\"8\" fill=\"#15171c\"/>").unwrap();
     for (i, (draw, name, caption)) in frames.into_iter().enumerate() {
         // Drawn first, so it isn't put together from out of date ones.
         draw();
         let shot = std::fs::read_to_string(Path::new(OUT).join(format!("{name}.svg"))).unwrap();
         let shot = shapes(&shot).into_iter().skip(1).collect::<Vec<_>>().join("\n");
-        writeln!(out, "<g class=\"f f{i}\">\n<rect width=\"1133\" height=\"736\" rx=\"8\" fill=\"#15171c\"/>\n{shot}").unwrap();
-        writeln!(out, "<text x=\"24\" y=\"708\" font-size=\"20\" font-weight=\"bold\" fill=\"#ffffff\">{caption}</text>").unwrap();
+        writeln!(out, "<g class=\"f f{i}\">\n<rect width=\"{width}\" height=\"{height}\" rx=\"8\" fill=\"#15171c\"/>\n{shot}").unwrap();
+        writeln!(out, "<text x=\"24\" y=\"{}\" font-size=\"20\" font-weight=\"bold\" fill=\"#ffffff\">{caption}</text>", top + 30.0).unwrap();
         for j in 0..n {
             let colour = if j == i { "#f2b866" } else { "#343944" };
-            writeln!(out, "<rect x=\"{}\" y=\"696\" width=\"12\" height=\"12\" rx=\"6\" fill=\"{colour}\"/>", 1133 - 24 - (n - j) * 20 + 8).unwrap();
+            writeln!(out, "<rect x=\"{}\" y=\"{}\" width=\"12\" height=\"12\" rx=\"6\" fill=\"{colour}\"/>", width as usize - 24 - (n - j) * 20 + 8, top + 17.0).unwrap();
         }
         out += "</g>\n";
     }
@@ -218,9 +225,6 @@ fn hex(c: Color, default: &str) -> String {
 }
 
 fn svg(buf: &Buffer, cursor: Option<Position>) -> String {
-    const W: f32 = 8.4;
-    const H: f32 = 18.0;
-    const PAD: f32 = 12.0;
     let area = buf.area;
     let (width, height) = (area.width as f32 * W + PAD * 2.0, area.height as f32 * H + PAD * 2.0);
     let mut out = format!(
@@ -239,8 +243,9 @@ fn svg(buf: &Buffer, cursor: Option<Position>) -> String {
             }
             let fill = hex(bg, "#15171c");
             if fill != "#15171c" {
+                // A little over the next row, so no gap shows when the picture is scaled.
                 let (left, wide) = (from as f32 * W + PAD, (x - from) as f32 * W);
-                writeln!(out, "<rect x=\"{left:.1}\" y=\"{top:.1}\" width=\"{wide:.1}\" height=\"{H:.1}\" fill=\"{fill}\"/>").unwrap();
+                writeln!(out, "<rect x=\"{left:.1}\" y=\"{top:.1}\" width=\"{wide:.1}\" height=\"{:.1}\" fill=\"{fill}\"/>", H + 0.5).unwrap();
             }
         }
         let mut x = 0;
@@ -275,7 +280,7 @@ fn svg(buf: &Buffer, cursor: Option<Position>) -> String {
             if look.1.contains(Modifier::UNDERLINED) {
                 style.push_str(" text-decoration=\"underline\"");
             }
-            let (base, fill) = (top + 13.5, hex(look.0, "#d8dbe2"));
+            let (base, fill) = (top + H / 2.0 + 4.5, hex(look.0, "#d8dbe2"));
             if let "│" | "─" | "┬" | "┼" | "▎" = shown {
                 // Drawn as shapes, so lines join up in every font.
                 let (cx, cy, r) = (left + W / 2.0, top + H / 2.0, left + W);
@@ -995,7 +1000,8 @@ public sealed class RefundService(IPayments payments, IGiftCards giftCards)
             await giftCards.AddAsync(use.Card, use.Amount);
         }
 
-        await payments.RefundAsync(order.Id, order.Total - spent.Sum(use => use.Amount));
+        var fromCard = order.Total - spent.Sum(use => use.Amount);
+        await payments.RefundAsync(order.Id, fromCard);
     }
 }
 ";
