@@ -107,7 +107,7 @@ impl App {
     }
 
     pub(super) fn session_to_show(&self) -> Option<String> {
-        if self.prs.on { self.prs.selected.and_then(|id| self.pr_session(id)) } else { self.sessions.first().map(|s| s.id.clone()) }
+        if self.prs.on { self.prs.selected.and_then(|id| self.pr_session(id)) } else { self.numbered().first().map(|at| &self.sessions[*at]).or(self.sessions.first()).map(|s| s.id.clone()) }
     }
 
     pub(super) fn show_prs(&mut self) {
@@ -375,6 +375,8 @@ impl App {
         let s = Session {
             id: id.clone(),
             title,
+            ticket: String::new(),
+            about: String::new(),
             kind: None,
             archived: false,
             start_dir: dir.clone(),

@@ -4,6 +4,19 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.8.0 - 2026-12-22
+
+### Changed
+
+- Sessions that are working or asking you something are listed on top. The rest are filed under their
+  ticket, which you can open and close.
+- The number keys count the sessions on show, so they change as tickets open and close.
+- The session list can take up to half the height before it scrolls.
+
+### Added
+
+- Ctrl-G `x` opens every ticket, or closes them all.
+
 ## 0.7.0 - 2026-12-22
 
 ### Added

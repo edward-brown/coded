@@ -1,7 +1,7 @@
 //! Drawing. Nothing here changes what the app does, apart from noting where things are.
 mod prs;
 
-use crate::app::{App, Areas, Button, DIFF_GUTTER, Dialog, Field, FileView, Focus, Mode, PickKind, Place, Side};
+use crate::app::{App, Areas, Button, DIFF_GUTTER, Dialog, Entry, Field, FileView, Focus, Mode, PickKind, Place, Side};
 use crate::diff::{self, DiffLine, Item, Scope};
 use crate::naming::Kind;
 use crate::repo::Change;
@@ -154,11 +154,11 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
         buf[(left_w, all.y + 1)].set_symbol("┬");
     }
 
-    // Sessions take what they need, up to a third of the height.
+    // Sessions take what they need, up to half the height.
     let rows = match app.list_height {
         Some(h) => h.clamp(1, body.height.saturating_sub(6).max(1)),
         None if app.prs.on => prs::list_height(app).clamp(1, (body.height * 2 / 5).max(3)),
-        None => (app.sessions.len() as u16).clamp(1, (body.height / 3).max(3)),
+        None => (app.entries().len() as u16).clamp(1, (body.height / 2).max(3)),
     };
     let sessions = Rect { y: left.y + 1, height: rows, ..left };
     let files = Rect { y: sessions.bottom() + 2, height: body.bottom().saturating_sub(sessions.bottom() + 2), ..left };
@@ -310,26 +310,64 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
         return;
     }
     let now = crate::app::now();
-    let shown = area.height - 1;
-    for (row, i) in (app.session_scroll..app.sessions.len()).take(shown as usize).enumerate() {
-        let s = &app.sessions[i];
+    let entries = app.entries();
+    let height = area.height as usize - 1;
+    let mut scroll = app.session_scroll.min(entries.len().saturating_sub(height));
+    if std::mem::take(&mut app.follow)
+        && let Some(at) = entries.iter().position(|e| matches!(e, Entry::Session { at, .. } if Some(&app.sessions[*at].id) == app.selected.as_ref()))
+    {
+        // With the row above, which is often its ticket.
+        scroll = scroll.min(at.saturating_sub(1)).max((at + 1).saturating_sub(height));
+    }
+    app.session_scroll = scroll;
+    let lit = if app.file.is_some() { FAINT_SELECTED } else { SELECTED };
+    let widest = |e: &Entry| if let Entry::Ticket { ticket, .. } = e { width(ticket) } else { 0 };
+    let ticket_width = entries.iter().map(widest).max().unwrap_or(0);
+    let mut number = entries.iter().take(scroll).filter(|e| matches!(e, Entry::Session { .. })).count();
+    for (row, e) in entries.iter().skip(scroll).take(height).enumerate() {
         let line = Rect { y: area.y + 1 + row as u16, height: 1, ..area };
+        let text = inset(line, 1);
+        let (s, filed) = match e {
+            Entry::Heading(h) => {
+                put(buf, text, 0, 0, h, fg(FAINT));
+                continue;
+            }
+            Entry::Ticket { ticket, name, count, open, selected } => {
+                if *selected && !open {
+                    fill(buf, line, FAINT_SELECTED);
+                }
+                put(buf, text, 0, 0, if *open { "▾" } else { "▸" }, fg(FAINT));
+                put(buf, text, 2, 0, ticket, fg(FAINT));
+                let count = if *open { String::new() } else { count.to_string() };
+                let x = ticket_width + 3;
+                put(buf, text, x, 0, &fit(name, text.width.saturating_sub(x + width(&count) + 1)), fg(TEXT));
+                put_right(buf, text, 0, &count, fg(DIM));
+                continue;
+            }
+            Entry::Session { at, filed } => (&app.sessions[*at], *filed),
+        };
+        number += 1;
         let on = app.selected.as_ref() == Some(&s.id);
         if on {
-            fill(buf, line, if app.file.is_some() { FAINT_SELECTED } else { SELECTED });
+            fill(buf, line, lit);
         }
-        let line = inset(line, 1);
+        let x = if filed { 2 } else { 0 };
         let (glyph, _, colour) = look(app.status(&s.id), app.frame);
-        let number = if i < 9 { (i + 1).to_string() } else { " ".into() };
-        put(buf, line, 0, 0, &number, fg(FAINT));
-        put(buf, line, 2, 0, glyph, fg(colour).add_modifier(Modifier::BOLD));
+        put(buf, text, x, 0, &if number < 10 { number.to_string() } else { String::new() }, fg(FAINT));
+        put(buf, text, x + 2, 0, glyph, fg(colour).add_modifier(Modifier::BOLD));
         let age = age(now - s.last_active);
         let mut style = fg(name_colour(s));
         if on {
             style = style.add_modifier(Modifier::BOLD);
         }
-        put(buf, line, 4, 0, &fit_name(s, line.width.saturating_sub(5 + width(&age))), style);
-        put_right(buf, line, 0, &age, fg(DIM));
+        let room = text.width.saturating_sub(x + 5 + width(&age));
+        let name = match s.kind {
+            // The ticket above says the rest.
+            Some(k) if filed && !s.ticket.is_empty() => k.label().into(),
+            _ => fit_name(s, room),
+        };
+        put(buf, text, x + 4, 0, &name, style);
+        put_right(buf, text, 0, &age, fg(DIM));
     }
 }
 
@@ -779,7 +817,7 @@ fn draw_chat(app: &App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Pos
 
 /// Every key after Ctrl-G, most useful first.
 fn keys(app: &App) -> Vec<(String, &'static str)> {
-    let n = app.sessions.len().clamp(1, 9);
+    let n = app.numbered().len().clamp(1, 9);
     let numbers = if n == 1 { "1".into() } else { format!("1-{n}") };
     [
         (numbers.as_str(), "switch"),
@@ -793,6 +831,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("f", "find text"),
         ("b", if app.hide_side { "show side" } else { "hide side" }),
         ("s", "all sessions"),
+        ("x", "open or close tickets"),
         ("w", "worktree"),
         ("t", "tidy worktrees"),
         ("a", if app.show_archived { "hide archived" } else { "show archived" }),

@@ -196,6 +196,16 @@ pub struct Tidy {
     pub removing: bool,
 }
 
+/// A row of the session list.
+#[derive(Debug, PartialEq)]
+pub enum Entry {
+    Heading(&'static str),
+    /// An empty ticket holds the sessions without one.
+    Ticket { ticket: String, name: String, count: usize, open: bool, selected: bool },
+    /// Which session, and whether it's under its ticket.
+    Session { at: usize, filed: bool },
+}
+
 /// What the mouse button is holding.
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
@@ -395,6 +405,10 @@ pub struct App {
     pub notes: HashMap<String, String>,
     pub selected: Option<String>,
     pub session_scroll: usize,
+    /// Bring the selected session into view at the next drawing.
+    pub follow: bool,
+    /// Tickets whose sessions are on show.
+    open_tickets: std::collections::HashSet<String>,
     pub file: Option<FileView>,
     pub focus: Focus,
     pub prefix: bool,
@@ -478,6 +492,8 @@ impl App {
             notes: HashMap::new(),
             selected: None,
             session_scroll: 0,
+            follow: false,
+            open_tickets: std::collections::HashSet::new(),
             file: None,
             focus: Focus::Main,
             prefix: false,
@@ -545,6 +561,81 @@ impl App {
             Some(l) => l.status,
             None if self.terms.contains_key(id) => Status::Ready,
             None => Status::Closed,
+        }
+    }
+
+    /// Working, or stuck until you answer.
+    fn is_live(&self, id: &str) -> bool {
+        matches!(self.status(id), Status::Working | Status::Asking)
+    }
+
+    /// The session list as drawn: what's happening now, then everything else under its ticket.
+    pub fn entries(&self) -> Vec<Entry> {
+        let with = |want| (0..self.sessions.len()).filter(move |i| self.status(&self.sessions[*i].id) == want);
+        let live: Vec<usize> = with(Status::Asking).chain(with(Status::Working)).collect();
+        let mut rows = Vec::new();
+        if !live.is_empty() {
+            rows.push(Entry::Heading("Happening now"));
+            rows.extend(live.iter().map(|at| Entry::Session { at: *at, filed: false }));
+        }
+        let rest: Vec<usize> = (0..self.sessions.len()).filter(|i| !live.contains(i)).collect();
+        if !live.is_empty() && !rest.is_empty() {
+            rows.push(Entry::Heading("Everything else"));
+        }
+        if rest.iter().all(|i| self.sessions[*i].ticket.is_empty()) {
+            rows.extend(rest.into_iter().map(|at| Entry::Session { at, filed: false }));
+            return rows;
+        }
+        let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+        for i in rest {
+            let ticket = self.sessions[i].ticket.as_str();
+            match groups.iter_mut().find(|(t, _)| *t == ticket) {
+                Some((_, g)) => g.push(i),
+                None => groups.push((ticket, vec![i])),
+            }
+        }
+        groups.sort_by_key(|(t, _)| t.is_empty());
+        for (ticket, group) in groups {
+            // Any of the ticket's sessions may know what it's about, those named by a skill best.
+            let on_it = || self.sessions.iter().filter(|s| s.ticket == ticket && !s.about.is_empty());
+            let about = on_it().find(|s| s.kind.is_some()).or_else(|| on_it().next()).map(|s| s.about.clone());
+            let name = if ticket.is_empty() { "No ticket".into() } else { about.unwrap_or_default() };
+            let open = self.open_tickets.contains(ticket);
+            let selected = group.iter().any(|i| Some(&self.sessions[*i].id) == self.selected.as_ref());
+            rows.push(Entry::Ticket { ticket: ticket.into(), name, count: group.len(), open, selected });
+            if open {
+                rows.extend(group.into_iter().map(|at| Entry::Session { at, filed: true }));
+            }
+        }
+        rows
+    }
+
+    /// The sessions on show, in the order the number keys count them.
+    pub fn numbered(&self) -> Vec<usize> {
+        self.entries().into_iter().filter_map(|e| if let Entry::Session { at, .. } = e { Some(at) } else { None }).collect()
+    }
+
+    /// Opens the selected session's ticket, unless it's up at the top anyway.
+    pub fn reveal_selected(&mut self) {
+        self.follow = true;
+        if let Some(s) = self.current().filter(|s| !self.is_live(&s.id)) {
+            let ticket = s.ticket.clone();
+            self.open_tickets.insert(ticket);
+        }
+    }
+
+    fn toggle_ticket(&mut self, ticket: String) {
+        if !self.open_tickets.remove(&ticket) {
+            self.open_tickets.insert(ticket);
+        }
+    }
+
+    /// Opens every ticket, or closes them if they're all open.
+    fn toggle_all_tickets(&mut self) {
+        let closed = self.entries().iter().any(|e| matches!(e, Entry::Ticket { open: false, .. }));
+        self.open_tickets.clear();
+        if closed {
+            self.open_tickets = self.sessions.iter().map(|s| s.ticket.clone()).collect();
         }
     }
 
@@ -776,6 +867,8 @@ impl App {
 
     fn scanned(&mut self, worktrees: Vec<Worktree>, mut found: Vec<Session>, live: Option<HashMap<String, Live>>) {
         let before = self.worktree();
+        let selected = self.selected.clone();
+        let was_live = selected.as_ref().is_some_and(|id| self.is_live(id));
         if !worktrees.is_empty() {
             self.worktrees = worktrees;
         }
@@ -818,6 +911,12 @@ impl App {
         self.pinned.retain(|id, (_, from)| now.get(id.as_str()).is_some_and(|w| w == from));
         if self.current().is_none() {
             self.selected = self.session_to_show();
+        }
+        // Keep it on show when it finishes and moves down to its ticket.
+        if self.selected != selected || was_live {
+            let follow = self.follow || self.selected != selected;
+            self.reveal_selected();
+            self.follow = follow;
         }
         if self.worktree() != before {
             self.watch_current();
@@ -930,6 +1029,7 @@ impl App {
     pub fn select(&mut self, id: String, open: bool) {
         self.leave_prs();
         self.selected = Some(id);
+        self.reveal_selected();
         self.show_chat();
         self.watch_current();
         if open {
@@ -1018,6 +1118,8 @@ impl App {
         }
         let s = Session {
             id: id.clone(),
+            ticket: n.ticket.clone(),
+            about: n.about().into(),
             title: if title.is_empty() { "New session".into() } else { title },
             kind: n.kind,
             archived: false,
@@ -1227,7 +1329,7 @@ impl App {
         match k.code {
             KeyCode::Char(c @ '1'..='9') => {
                 let i = c as usize - '1' as usize;
-                if let Some(s) = self.sessions.get(i) {
+                if let Some(s) = self.numbered().get(i).map(|at| &self.sessions[*at]) {
                     self.select(s.id.clone(), true);
                 }
             }
@@ -1265,17 +1367,17 @@ impl App {
                 self.save_layout();
             }
             KeyCode::Char('t') => self.tidy(),
+            KeyCode::Char('x') => self.toggle_all_tickets(),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Char('a') => {
                 self.show_archived = !self.show_archived;
                 self.relist();
                 if self.current().is_none() && !self.prs.on {
-                    self.selected = self.sessions.first().map(|s| s.id.clone());
+                    self.selected = self.session_to_show();
+                    self.reveal_selected();
                     self.show_chat();
                     self.watch_current();
                 }
-                let max = self.sessions.len().saturating_sub(self.areas.sessions.height as usize);
-                self.session_scroll = self.session_scroll.min(max);
             }
             KeyCode::Char('p') => self.toggle_source(),
             KeyCode::Char('m') => self.mouse = !self.mouse,
@@ -1825,10 +1927,16 @@ impl App {
             }
             self.prs.list_scroll = self.prs.list_scroll.saturating_add_signed(wheel);
         } else if sessions.contains(at) {
-            if click && let Some(s) = self.sessions.get(self.session_scroll + (m.row - sessions.y) as usize) {
-                self.select(s.id.clone(), true);
+            let mut entries = self.entries();
+            let max = entries.len().saturating_sub(sessions.height as usize);
+            let row = self.session_scroll + (m.row - sessions.y) as usize;
+            if click && row < entries.len() {
+                match entries.swap_remove(row) {
+                    Entry::Session { at, .. } => self.select(self.sessions[at].id.clone(), true),
+                    Entry::Ticket { ticket, .. } => self.toggle_ticket(ticket),
+                    Entry::Heading(_) => {}
+                }
             }
-            let max = self.sessions.len().saturating_sub(sessions.height as usize);
             self.session_scroll = self.session_scroll.saturating_add_signed(wheel).min(max);
         } else if files.contains(at) && self.side == Side::Changes {
             if click && let Some(Some(f)) = self.change_list.get((m.row - files.y) as usize).copied() {

@@ -78,6 +78,8 @@ fn demo(name: &str) -> Demo {
     let session = |id: &str, title: &str, kind, worktree: &Path, minutes: i64| Session {
         id: id.into(),
         title: title.into(),
+        ticket: title.split(" - ").next().filter(|t| t.len() == 3).unwrap_or_default().into(),
+        about: if title.starts_with("214") { "Gift cards".into() } else { String::new() },
         kind,
         archived: false,
         start_dir: root.clone(),
@@ -97,6 +99,7 @@ fn demo(name: &str) -> Demo {
     }
     app.live_known = true;
     app.selected = Some("a".into());
+    app.reveal_selected();
     let changes = repo::changes(&gift).unwrap();
     app.tree().set_changes(changes);
     Demo { dir, app }
@@ -405,14 +408,43 @@ fn pull_requests_leave_your_session_where_it_was() {
 fn only_working_and_asking_sessions_are_marked() {
     let mut d = demo("marks");
     let app = &mut d.app;
-    let mark = |app: &mut App, n: usize| screen(app).lines().nth(2 + n).unwrap().chars().nth(3).unwrap();
-    assert_eq!([1, 2, 3, 4].map(|n| mark(app, n)), [' ', '⠋', '?', ' ']);
+    let row = |app: &mut App, n: usize| screen(app).lines().nth(2 + n).unwrap().chars().take(38).collect::<String>().trim_end().to_string();
+    let starts = [" Happening now", " 1 ? 214 - Gift cards - Plan", " 2 ⠋ 231 - Faster", " Everything else", " ▾ 214 Gift cards", "   3   Implement", "   4   Research", " ▸     No ticket"];
+    for (n, want) in starts.iter().enumerate() {
+        let got = row(app, n + 1);
+        assert!(got.starts_with(want), "{got:?} should start with {want:?}");
+    }
     assert!(screen(app).contains("? 1 asking"));
     app.frame = 1;
-    assert_eq!(mark(app, 2), '⠙');
+    assert!(row(app, 3).starts_with(" 2 ⠙ "));
     assert!(app.animating());
     app.live.remove("b");
     assert!(!app.animating());
+}
+
+#[test]
+fn tickets_open_close_and_follow_the_selected_session() {
+    let mut d = demo("tickets");
+    let app = &mut d.app;
+    let ctrl_g = |app: &mut App, k: char| {
+        app.handle(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL))));
+        press(app, &[KeyCode::Char(k)]);
+    };
+    // Numbers count what's on show: "d" has no ticket, and its group is closed.
+    assert_eq!(app.numbered(), [2, 1, 0, 4]);
+    ctrl_g(app, 'x');
+    assert_eq!(app.numbered(), [2, 1, 0, 4, 3]);
+    ctrl_g(app, 'x');
+    assert_eq!(app.numbered(), [2, 1]);
+    app.select("d".into(), false);
+    assert_eq!(app.numbered(), [2, 1, 3]);
+    // When the one you're on finishes, it stays on show under its ticket.
+    app.select("c".into(), false);
+    assert_eq!(app.numbered(), [2, 1, 3]);
+    let (sessions, mut live) = (app.sessions.clone(), app.live.clone());
+    live.get_mut("c").unwrap().status = Status::Ready;
+    app.handle(Msg::Scan { worktrees: vec![], sessions, live: Some(live) });
+    assert_eq!(app.numbered(), [1, 0, 2, 4, 3]);
 }
 
 #[test]

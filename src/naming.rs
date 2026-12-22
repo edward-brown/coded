@@ -69,7 +69,7 @@ pub fn worktree_for<'a>(ticket: &str, worktrees: &'a [Worktree]) -> Option<&'a W
 }
 
 pub struct Clues<'a> {
-    pub kind: Kind,
+    pub kind: Option<Kind>,
     /// What was typed after the skill's name.
     pub args: &'a str,
     pub branch: &'a str,
@@ -78,7 +78,16 @@ pub struct Clues<'a> {
     pub title: &'a str,
 }
 
-pub fn name(c: &Clues, folders: &HashMap<String, String>) -> String {
+#[derive(Debug, Default, PartialEq)]
+pub struct Name {
+    pub title: String,
+    /// Empty if it has none.
+    pub ticket: String,
+    /// What the ticket is about, as far as this session knows.
+    pub about: String,
+}
+
+pub fn name(c: &Clues, folders: &HashMap<String, String>) -> Name {
     let ticket = first_ticket(c.args)
         .or_else(|| c.branch.rsplit('/').next().and_then(leading_ticket))
         .or_else(|| leading_ticket(c.worktree))
@@ -92,8 +101,15 @@ pub fn name(c: &Clues, folders: &HashMap<String, String>) -> String {
         leading_ticket(c.worktree)?;
         Some(words(c.worktree.split_once('-')?.1)).filter(|d| !d.is_empty())
     };
+    let ticket_only = ticket.unwrap_or("").to_string();
+    let Some(kind) = c.kind else {
+        // Its own name is about the session, which may be only part of the ticket.
+        let about = from_folder.or_else(from_worktree).filter(|_| ticket.is_some()).unwrap_or_default();
+        return Name { title: c.title.into(), ticket: ticket_only, about };
+    };
     let description = from_folder.or_else(from_title).or_else(from_worktree);
-    [ticket, description.as_deref(), Some(c.kind.label())].into_iter().flatten().collect::<Vec<_>>().join(" - ")
+    let title = [ticket, description.as_deref(), Some(kind.label())].into_iter().flatten().collect::<Vec<_>>().join(" - ");
+    Name { title, ticket: ticket_only, about: description.unwrap_or_default() }
 }
 
 fn is_ticket(s: &str) -> bool {
@@ -150,7 +166,7 @@ mod tests {
 
     fn named(kind: Kind, args: &str, branch: &str, worktree: &str, title: &str) -> String {
         let folders = [("214".to_string(), words("gift-cards-at-checkout"))].into();
-        name(&Clues { kind, args, branch, worktree, title }, &folders)
+        name(&Clues { kind: Some(kind), args, branch, worktree, title }, &folders).title
     }
 
     #[test]
@@ -159,6 +175,15 @@ mod tests {
         assert_eq!(named(Kind::Research, "214 focus on refunds", "main", "App", "Some generated title"), want);
         assert_eq!(named(Kind::Research, "AB#214", "main", "App", "x"), want);
         assert_eq!(named(Kind::Research, "https://dev.azure.com/o/p/_workitems/edit/214", "", "", "x"), want);
+    }
+
+    #[test]
+    fn files_other_sessions_under_their_ticket_but_keeps_their_names() {
+        let folders = HashMap::new();
+        let get = |branch, worktree, title| name(&Clues { kind: None, args: "", branch, worktree, title }, &folders);
+        let want = Name { title: "Fix the tests".into(), ticket: "214".into(), about: "Gift cards".into() };
+        assert_eq!(get("x", "214-gift-cards", "Fix the tests"), want);
+        assert_eq!(get("main", "App", "Fix the tests"), Name { title: "Fix the tests".into(), ..Name::default() });
     }
 
     #[test]

@@ -26,6 +26,10 @@ pub enum Status {
 pub struct Session {
     pub id: String,
     pub title: String,
+    /// Ticket number, or empty.
+    pub ticket: String,
+    /// What the ticket is about, or empty.
+    pub about: String,
     /// Which skill it ran, if it's one coded names sessions after.
     pub kind: Option<Kind>,
     pub archived: bool,
@@ -103,16 +107,15 @@ impl Scanner {
                 if let Some(title) = beside("custom-title.json").and_then(|v| Some(v["customTitle"].as_str()?.to_string())) {
                     s.title = tidy(&title);
                 }
-                if let Some((kind, args)) = t.skill() {
-                    s.kind = Some(*kind);
-                    let worktree = s.worktree.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    let branch = worktrees.iter().find(|w| w.path == s.worktree && w.path != root.path);
-                    let branch = branch.map(|w| w.branch.as_str()).or(t.branch.as_deref()).unwrap_or("");
-                    s.title = naming::name(
-                        &naming::Clues { kind: *kind, args, branch, worktree: &worktree, title: &s.title },
-                        &folders,
-                    );
-                }
+                let skill = t.skill();
+                s.kind = skill.map(|(kind, _)| *kind);
+                let args = skill.map_or("", |(_, args)| args.as_str());
+                let worktree = s.worktree.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let branch = worktrees.iter().find(|w| w.path == s.worktree && w.path != root.path);
+                let branch = branch.map(|w| w.branch.as_str()).or(t.branch.as_deref()).unwrap_or("");
+                let clues = naming::Clues { kind: s.kind, args, branch, worktree: &worktree, title: &s.title };
+                let name = naming::name(&clues, &folders);
+                (s.title, s.ticket, s.about) = (name.title, name.ticket, name.about);
                 found.push(s);
             }
         }
@@ -247,7 +250,7 @@ impl Transcript {
             .unwrap_or_else(|| "Untitled session".into());
         // Rider marks an archived session by its name.
         let archived = self.agent_name.as_ref().or(self.custom_title.as_ref()).is_some_and(|n| n.starts_with(ARCHIVED));
-        Some(Session { id, title: tidy(&title), kind: None, archived, start_dir, worktree, last_active: self.last_active })
+        Some(Session { id, title: tidy(&title), ticket: String::new(), about: String::new(), kind: None, archived, start_dir, worktree, last_active: self.last_active })
     }
 }
 

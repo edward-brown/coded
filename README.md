@@ -25,11 +25,12 @@ again after pulling or changing the code.
     cd path/to/your/repo
     coded
 
-Click a session, folder or file, or press Ctrl-G and then:
+Click a session, ticket, folder or file, or press Ctrl-G and then:
 
 | Key | Does |
 | --- | --- |
-| `1`-`9` | switch to that session |
+| `1`-`9` | switch to the session with that number |
+| `x` | open every ticket, or close them all |
 | `n` | new session |
 | `c` | back to the chat |
 | `e` | the Files tab (arrows, Enter) |
@@ -52,6 +53,15 @@ Ctrl-G twice sends one Ctrl-G to Claude. Drag the dividers to resize the panes. 
 sizes.
 
 Options after `--` go to every `claude` that coded starts: `coded -- --model opus`.
+
+### The session list
+
+- **Happening now** has the sessions that are working or asking you something, with those asking first.
+- **Everything else** has the rest under their tickets. Click a ticket to open or close it.
+- A session moves between the two as it starts and stops. When the one you're on stops, its ticket opens
+  so you don't lose it.
+- The ticket is worked out as in [session names](#session-names) below. For sessions that didn't run one
+  of those skills, it comes from the worktree or branch.
 
 ### Starting a session
 
@@ -192,6 +202,7 @@ squashed. Pick some and press Enter to remove them.
 
 - A turning spinner means Claude is working. `?` means it has asked you something, or needs permission,
   and can't carry on until you answer. Sessions that have finished or aren't running have no mark.
+- `▸` and `▾` open and close a ticket. The number beside a closed one is how many sessions it holds.
 - `new` and `edited` files, and the green bars, compare the worktree with the commit where it
   branched from the main branch. Uncommitted work is included.
 
@@ -210,6 +221,7 @@ A session that ran one of these skills is shown as "[ticket] - [short descriptio
 - The description comes from the ticket's folder in `docs/work`, such as
   `docs/work/214-gift-cards`, or else the session's own name.
 - Other sessions keep their own names, in white.
+- Under a ticket, only the type is shown.
 - Only coded shows these names. The sessions themselves aren't renamed.
 
 These are my own skills. To use yours, change the names in `src/naming.rs` and the colours in
