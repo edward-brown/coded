@@ -1,7 +1,10 @@
 //! Every change in a worktree in one scroll, with what you've seen and your comments.
-use crate::diff::{self, FileDiff, Item, Kind, Scope};
+use crate::diff::{self, FileDiff, Item, Kind, Scope, What};
+use crate::files::tree_order;
+use crate::follow::{self, Change, Found};
 use crate::prs::Thread;
-use crate::viewer::{Line, TEXT, clean};
+use crate::ui::{DIM, GREEN, RED, WHITE};
+use crate::viewer::{self, Line, TEXT, clean};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -38,7 +41,7 @@ pub struct Row {
     pub text: Line,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Note {
     pub path: PathBuf,
     /// Line numbers count in the old file when only removed lines were picked.
@@ -48,6 +51,14 @@ pub struct Note {
     /// The first line's words, in case the numbers move.
     pub quote: String,
     pub text: String,
+    /// The whole file when you wrote this, to follow the lines from. Empty if they can't be.
+    pub was: String,
+    /// Where the lines have got to, once the file has changed.
+    pub now: Option<Found>,
+    /// When it went to Claude.
+    pub sent: Option<i64>,
+    /// You've seen what Claude did about it.
+    pub done: bool,
 }
 
 /// A row of the changed files, drawn as folders.
@@ -197,7 +208,7 @@ impl Review {
                 });
                 left.retain(|n| {
                     let note = &self.notes[*n];
-                    let here = if note.removed { l.old } else { l.new } == Some(note.to);
+                    let here = if note.removed { l.old } else { l.new } == Some(note.place().1);
                     if here {
                         rows.extend(note_rows(note, At::Note(f, *n), width));
                     }
@@ -432,7 +443,7 @@ impl Review {
             from: *numbers.iter().min()?,
             to: *numbers.iter().max()?,
             quote: quote.unwrap_or_default().trim().chars().take(80).collect(),
-            text: String::new(),
+            ..Note::default()
         })
     }
 
@@ -498,7 +509,7 @@ impl Review {
                     Item::Line(l) => if note.removed { l.old } else { l.new },
                     Item::Skipped(_) => None,
                 };
-                self.files[f].path == note.path && line == Some(note.to)
+                self.files[f].path == note.path && line == Some(note.place().1)
             }
             _ => false,
         };
@@ -532,17 +543,133 @@ impl Review {
         }
     }
 
+    /// The comments you haven't sent.
     pub fn take_notes(&mut self, seen: &HashSet<u64>) -> Vec<Note> {
-        let notes = std::mem::take(&mut self.notes);
+        let (sent, notes) = std::mem::take(&mut self.notes).into_iter().partition(|n| n.sent.is_some());
+        self.notes = sent;
         self.rebuild(seen);
         notes
+    }
+
+    pub fn unsent(&self) -> usize {
+        self.notes.iter().filter(|n| n.sent.is_none()).count()
+    }
+
+    /// Sent comments whose lines have changed since.
+    pub fn to_check(&self) -> usize {
+        self.notes.iter().filter(|n| n.to_check()).count()
+    }
+
+    /// Files with changes, leaving out those that are only here for a comment.
+    pub fn changed_files(&self) -> usize {
+        self.files.iter().filter(|f| f.what != What::Same).count()
+    }
+
+    /// Finds where commented lines are now, and brings in files that only have comments.
+    pub fn follow_notes(&mut self, dir: &Path, seen: &HashSet<u64>) {
+        for n in &mut self.notes {
+            n.follow(dir);
+        }
+        let had = self.files.len();
+        self.files.retain(|f| f.what != What::Same);
+        let mut paths: Vec<&PathBuf> = self.notes.iter().filter(|n| !n.was.is_empty()).map(|n| &n.path).collect();
+        paths.sort();
+        paths.dedup();
+        paths.retain(|p| !self.files.iter().any(|f| f.path == **p));
+        let extra: Vec<FileDiff> = paths
+            .into_iter()
+            .filter_map(|p| diff::around(dir, p, &self.notes.iter().filter(|n| n.path == *p).map(Note::place).collect::<Vec<_>>()))
+            .collect();
+        if had > 0 || !extra.is_empty() {
+            let place = self.place();
+            self.files.extend(extra);
+            self.files.sort_by(|a, b| tree_order(&a.path, &b.path));
+            self.build(seen);
+            self.go_to(place);
+        }
+    }
+
+    /// Goes to the next or previous comment that isn't finished with.
+    pub fn next_note(&mut self, forward: bool, seen: &HashSet<u64>) -> bool {
+        // One you're after may be in a folded file.
+        let hidden: Vec<PathBuf> = self.files.iter().filter(|f| self.is_folded(f, seen) && self.notes.iter().any(|n| n.path == f.path && !n.done)).map(|f| f.path.clone()).collect();
+        if !hidden.is_empty() {
+            let place = self.place();
+            for p in hidden {
+                self.folded.remove(&p);
+                self.unfolded.insert(p);
+            }
+            self.build(seen);
+            self.go_to(place);
+        }
+        self.anchor = None;
+        let on = self.note();
+        let starts: Vec<usize> = (0..self.rows.len())
+            .filter(|r| matches!(self.rows[*r].at, At::Note(_, n) if self.rows[*r].first && !self.notes[n].done && Some(n) != on))
+            .collect();
+        // Round to the other end after the last.
+        let to = if forward {
+            starts.iter().find(|r| **r > self.cursor).or(starts.first())
+        } else {
+            starts.iter().rev().find(|r| **r < self.cursor).or(starts.last())
+        };
+        if let Some(to) = to {
+            self.move_to(*to);
+        }
+        to.is_some() || on.is_some()
+    }
+
+    /// Marks the comment under the cursor as finished with, or not. False if it isn't one you've sent.
+    pub fn toggle_done(&mut self, seen: &HashSet<u64>) -> bool {
+        let Some(n) = self.note().filter(|n| self.notes[*n].sent.is_some()) else { return false };
+        self.notes[n].done = !self.notes[n].done;
+        let is_it = |r: &Row| matches!(r.at, At::Note(_, m) if m == n);
+        self.build(seen);
+        self.move_to(self.rows.iter().position(is_it).unwrap_or(self.cursor));
+        true
     }
 }
 
 fn note_rows(note: &Note, at: At, width: usize) -> impl Iterator<Item = Row> {
     // Room for what's said beside the first row.
-    let rows = words(&note.text, width.saturating_sub(NOTE_TAIL).max(10));
-    rows.into_iter().enumerate().map(move |(i, l)| Row { at, first: i == 0, text: vec![(TEXT, l)] })
+    let room = width.saturating_sub(NOTE_TAIL).max(10);
+    let mut rows: Vec<Line> = Vec::new();
+    if note.done {
+        rows.push(vec![(GREEN, "✓ ".into()), (DIM, short(&note.text, room))]);
+    } else if note.sent.is_some() {
+        // The first row says who and when, which moves on without the rows being built again.
+        rows.push(vec![]);
+        rows.extend(words(&note.text, width.saturating_sub(4).max(10)).into_iter().map(|l| vec![(WHITE, l)]));
+        for (lines, sign, colour) in note.now.iter().flat_map(|f| [(&f.old, "- ", RED), (&f.new, "+ ", GREEN)]) {
+            let indent = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+            rows.extend(lines.iter().take(MOST_CHANGED).map(|l| vec![(colour, format!("{sign}{}", short(l.get(indent..).unwrap_or(""), width.saturating_sub(6))))]));
+            if lines.len() > MOST_CHANGED {
+                rows.push(vec![(colour, format!("{sign}and {} more", lines.len() - MOST_CHANGED))]);
+            }
+        }
+    } else {
+        rows.extend(words(&note.text, room).into_iter().map(|l| vec![(WHITE, l)]));
+    }
+    rows.into_iter().enumerate().map(move |(i, text)| Row { at, first: i == 0, text })
+}
+
+/// How many lines of a change to show under a comment.
+const MOST_CHANGED: usize = 4;
+
+/// One line of this width.
+fn short(text: &str, width: usize) -> String {
+    let text = clean(&text.replace('\n', " "));
+    if text.width() <= width {
+        return text;
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        if out.width() + 2 > width {
+            break;
+        }
+        out.push(c);
+    }
+    out + "…"
 }
 
 /// Open threads in full, settled ones on a single row.
@@ -586,9 +713,30 @@ pub fn words(text: &str, width: usize) -> Vec<String> {
 }
 
 impl Note {
+    /// The first and last line now.
+    pub fn place(&self) -> (usize, usize) {
+        self.now.as_ref().map_or((self.from, self.to), |f| (f.from, f.to))
+    }
+
+    pub fn change(&self) -> Change {
+        self.now.as_ref().map_or(Change::No, |f| f.change)
+    }
+
+    pub fn to_check(&self) -> bool {
+        self.sent.is_some() && !self.done && self.change() != Change::No
+    }
+
+    pub fn follow(&mut self, dir: &Path) {
+        if !self.was.is_empty() && !self.removed {
+            let text = viewer::read(&dir.join(&self.path)).unwrap_or_default();
+            self.now = Some(follow::follow(&self.was, self.from, self.to, &text));
+        }
+    }
+
     pub fn lines(&self) -> String {
+        let (from, to) = self.place();
         let kind = if self.removed { "removed " } else { "" };
-        if self.from == self.to { format!("{kind}line {}", self.from) } else { format!("{kind}lines {}-{}", self.from, self.to) }
+        if from == to { format!("{kind}line {from}") } else { format!("{kind}lines {from}-{to}") }
     }
 }
 

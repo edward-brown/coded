@@ -4,6 +4,18 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.17.0 - 2026-12-22
+
+### Added
+
+- Comments stay beside the code after you send them, and say whether their lines have changed since, with
+  what they were and are now. `c` goes to the next one and `v` marks it as finished with.
+- Comments on files with no other changes show in the changes, with the lines around them.
+
+### Changed
+
+- Comments you've kept follow their lines when Claude moves them, so they're sent with the right line numbers.
+
 ## 0.16.0 - 2026-12-22
 
 ### Added

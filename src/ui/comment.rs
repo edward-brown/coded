@@ -34,7 +34,7 @@ pub fn draw(app: &App, w: &Writing, buf: &mut Buffer) -> Option<Position> {
     let (top, old, left) = match &app.file {
         Some(f) => {
             let left = if app.mode() == Mode::Changes { DIFF_GUTTER - 2 } else { 4 };
-            (f.drawn.iter().rposition(|l| *l == w.note.to).map_or(area.height, |y| y as u16 + 1), 0, left)
+            (f.drawn.iter().rposition(|l| *l == w.note.place().1).map_or(area.height, |y| y as u16 + 1), 0, left)
         }
         None => {
             let r = app.reviews.get(&w.worktree)?;

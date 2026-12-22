@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     fn writing(text: &str) -> Writing {
-        let note = Note { path: "a".into(), removed: false, from: 1, to: 1, quote: String::new(), text: text.into() };
+        let note = Note { path: "a".into(), removed: false, from: 1, to: 1, text: text.into(), ..Note::default() };
         Writing::new(PathBuf::new(), note, None)
     }
 

@@ -3,6 +3,7 @@ mod app;
 mod comment;
 mod diff;
 mod files;
+mod follow;
 mod markdown;
 mod naming;
 mod paths;

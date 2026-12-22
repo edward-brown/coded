@@ -67,7 +67,9 @@ impl App {
     }
 
     /// Sends comments to the selected session, starting it if it has to. You stay where you are.
-    pub(super) fn send_comments(&mut self, worktree: PathBuf, notes: Vec<Note>) {
+    pub(super) fn send_comments(&mut self, worktree: PathBuf, mut notes: Vec<Note>) {
+        // The lines may have moved since you wrote about them.
+        notes.iter_mut().for_each(|n| n.follow(&worktree));
         let Some(id) = self.selected.clone() else { return self.keep(worktree, notes) };
         if self.is_elsewhere(&id) {
             self.keep(worktree, notes);
@@ -93,10 +95,13 @@ impl App {
     }
 
     /// Keeps comments beside the code, to send later.
-    pub(super) fn keep(&mut self, worktree: PathBuf, notes: Vec<Note>) {
-        let r = self.reviews.entry(worktree).or_insert_with(Review::new);
+    pub fn keep(&mut self, worktree: PathBuf, notes: Vec<Note>) {
+        let r = self.reviews.entry(worktree.clone()).or_insert_with(Review::new);
         for n in notes {
             r.add_note(n, &self.seen);
+        }
+        if !self.prs.on {
+            r.follow_notes(&worktree, &self.seen);
         }
     }
 
@@ -143,7 +148,12 @@ impl App {
                     self.about_to_reply(&o.id);
                     let Some(t) = self.terms.get(&o.id) else { continue };
                     t.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-                    self.say(match o.comments.map(|c| c.1.len()) {
+                    let many = o.comments.as_ref().map(|c| c.1.len());
+                    if let Some((worktree, notes)) = o.comments {
+                        // They stay beside the code, to compare with what Claude does.
+                        self.keep(worktree, notes.into_iter().map(|n| Note { sent: Some(now()), ..n }).collect());
+                    }
+                    self.say(match many {
                         None => "Sent it to Claude",
                         Some(1) => "Sent your comment to Claude",
                         Some(_) => "Sent your comments to Claude",

@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn asks_claude_to_post_your_words() {
-        let n = Note { path: "src/a.cs".into(), removed: false, from: 3, to: 5, quote: "var x".into(), text: "Why?".into() };
+        let n = Note { path: "src/a.cs".into(), removed: false, from: 3, to: 5, quote: "var x".into(), text: "Why?".into(), ..Note::default() };
         let t = posting_request(412, &[n]);
         assert!(t.contains("pull request 412") && t.contains("don't vote"));
         assert!(t.ends_with("\n1. src/a.cs lines 3-5 (\"var x\"): Why?\n"), "{t}");

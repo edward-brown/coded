@@ -61,6 +61,8 @@ pub enum What {
     New,
     Edited,
     Deleted,
+    /// Only here because you've commented on it.
+    Same,
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +182,27 @@ fn whole_new(dir: &Path, path: PathBuf) -> FileDiff {
         }
     }
     f.finish()
+}
+
+/// The lines around some places in a file that hasn't changed.
+pub fn around(dir: &Path, path: &Path, places: &[(usize, usize)]) -> Option<FileDiff> {
+    const CONTEXT: usize = 3;
+    let full = dir.join(path);
+    let lines = viewer::colour(&full, &viewer::read(&full).ok()?);
+    let mut f = FileDiff::new(path.into(), What::Same);
+    let mut skipped = 0;
+    for (i, text) in lines.into_iter().enumerate() {
+        let n = i + 1;
+        if places.iter().any(|(from, to)| n + CONTEXT >= *from && n <= to + CONTEXT) {
+            if skipped > 0 {
+                f.items.push(Item::Skipped(std::mem::take(&mut skipped)));
+            }
+            f.items.push(Item::Line(DiffLine { kind: Kind::Same, old: Some(n), new: Some(n), text }));
+        } else {
+            skipped += 1;
+        }
+    }
+    Some(f.finish())
 }
 
 /// Every changed file. `None` if nothing has changed since `last`, which is the number returned before.

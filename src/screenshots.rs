@@ -299,6 +299,75 @@ fn screenshots_writing() {
     check("writing", &mut d.app);
 }
 
+/// The demo with three comments sent, and what Claude did about them.
+fn demo_sent(name: &str) -> Demo {
+    use crate::review::Note;
+    let mut d = demo(name);
+    let gift = d.app.worktree();
+    let now = crate::app::now();
+    let note = |line: usize, text: &str, minutes: i64| Note {
+        path: "src/Orders/CheckoutService.cs".into(),
+        from: line,
+        to: line,
+        text: text.into(),
+        was: CODE_AFTER.into(),
+        sent: Some(now - minutes * 60 - 30),
+        ..Note::default()
+    };
+    d.app.review_now();
+    d.app.keep(gift.clone(), vec![note(8, "What if the card belongs to someone else? Add a test for it.", 12), note(12, "Can this fail halfway and take the money twice?", 11), note(13, "Say how much came off the gift card", 10)]);
+    write(&gift, "src/Orders/CheckoutService.cs", &CODE_AFTER.replace("FindAsync(giftCode)", "FindAsync(giftCode, order.CustomerId)"));
+    d.app.review_now();
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
+    d
+}
+
+#[test]
+fn screenshots_follow_up() {
+    let mut d = demo_sent("follow-up");
+    // Seen already, then on to the first one to check.
+    press(&mut d.app, &[KeyCode::Char(' '), KeyCode::Char('c'), KeyCode::Char('c'), KeyCode::Char('c'), KeyCode::Char('v'), KeyCode::Char('C'), KeyCode::Char('C')]);
+    check("follow-up", &mut d.app);
+}
+
+#[test]
+fn sent_comments_stay_and_can_be_finished_with() {
+    let mut d = demo_sent("sent");
+    let on = |a: &mut App| {
+        let r = a.review();
+        r.note().map(|n| r.notes[n].place().0)
+    };
+    // Only the first one's line has changed. The others have nothing within three lines.
+    assert_eq!(d.app.review().to_check(), 1);
+    assert_eq!(d.app.review().unsent(), 0);
+    press(&mut d.app, &[KeyCode::Char('c')]);
+    assert_eq!(on(&mut d.app), Some(8));
+    press(&mut d.app, &[KeyCode::Char('v')]);
+    assert_eq!(d.app.review().to_check(), 0);
+    // Round past the finished one.
+    press(&mut d.app, &[KeyCode::Char('c'), KeyCode::Char('c'), KeyCode::Char('c')]);
+    assert_eq!(on(&mut d.app), Some(12));
+    // More to say about it is a new comment, with the line as it is now.
+    press(&mut d.app, &[KeyCode::Enter, KeyCode::Char('?')]);
+    assert!(matches!(&d.app.dialog, Some(Dialog::Comment(w)) if w.editing.is_none() && w.note.quote.starts_with("await payments.ChargeAsync")));
+    press(&mut d.app, &[KeyCode::Tab]);
+    assert_eq!((d.app.review().unsent(), d.app.review().notes.len()), (1, 4));
+    // S only sends that one, and it can't go anywhere here, so it comes back.
+    press(&mut d.app, &[KeyCode::Char('S')]);
+    assert_eq!((d.app.review().unsent(), d.app.review().notes.len()), (1, 4));
+    // A comment on a file with no changes brings in the lines around it.
+    let gift = d.app.worktree();
+    let files = d.app.review().changed_files();
+    d.app.keep(gift, vec![crate::review::Note { path: "src/Orders/Order.cs".into(), from: 1, to: 1, text: "Why?".into(), was: "namespace Paperback.Orders;\n".into(), sent: Some(1), ..Default::default() }]);
+    let r = d.app.review();
+    assert_eq!((r.files.len(), r.changed_files()), (files + 1, files));
+    let seen = std::collections::HashSet::new();
+    while r.notes.len() > 1 {
+        r.change_note(1, None, &seen);
+    }
+}
+
 #[test]
 fn screenshots_since() {
     let mut d = demo("since");

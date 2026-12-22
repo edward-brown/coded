@@ -824,10 +824,11 @@ impl App {
                 self.want_diffs();
             }
             Msg::Diffs(w, scope, files) => {
-                let r = self.reviews.entry(w).or_insert_with(Review::new);
+                let r = self.reviews.entry(w.clone()).or_insert_with(Review::new);
                 if r.scope == scope {
                     let first = !r.loaded;
                     r.set_files(files, &self.seen);
+                    r.follow_notes(&w, &self.seen);
                     if first {
                         r.show_file(0);
                     }
@@ -1038,12 +1039,20 @@ impl App {
                 self.jump(to);
             }
             let Some(f) = &self.file else { return };
-            Writing::new(f.worktree.clone(), Note { path, removed: false, from, to, quote, text: String::new() }, None)
+            Writing::new(f.worktree.clone(), Note { path, from, to, quote, ..Note::default() }, None)
         } else {
             let w = self.worktree();
             let r = self.review();
             if let Some(n) = r.note() {
-                Writing::new(w, r.notes[n].clone(), Some(n))
+                let old = &r.notes[n];
+                if old.sent.is_some() {
+                    // Claude has this one, so there's more to say about the same lines.
+                    let (from, to) = old.place();
+                    let quote = if old.now.is_none() { old.quote.clone() } else { String::new() };
+                    Writing::new(w, Note { path: old.path.clone(), removed: old.removed, from, to, quote, ..Note::default() }, None)
+                } else {
+                    Writing::new(w, old.clone(), Some(n))
+                }
             } else {
                 // From a heading, the nearest line. Otherwise what you type next would run as keys.
                 self.review_step(|r, seen| r.to_code(seen));
@@ -1053,6 +1062,16 @@ impl App {
                 Writing::new(w, draft, None)
             }
         };
+        let mut writing = writing;
+        let n = &mut writing.note;
+        // So the lines can be found again once Claude has changed the file.
+        if n.was.is_empty() && !n.removed && !self.prs.on {
+            n.was = viewer::read(&writing.worktree.join(&n.path)).unwrap_or_default();
+            if n.quote.is_empty() {
+                let first = n.was.lines().skip(n.from - 1).take(n.to + 1 - n.from).find(|l| !l.trim().is_empty());
+                n.quote = first.unwrap_or("").trim().chars().take(80).collect();
+            }
+        }
         self.dialog = Some(Dialog::Comment(writing));
     }
 
@@ -1776,6 +1795,18 @@ impl App {
             KeyCode::Char('[') => self.review_step(|r, _| r.next_file(false)),
             KeyCode::Left => self.review_step(|r, seen| r.fold(true, seen)),
             KeyCode::Right => self.review_step(|r, seen| r.fold(false, seen)),
+            KeyCode::Char(c @ ('c' | 'C')) => {
+                let mut any = false;
+                self.review_step(|r, seen| any = r.next_note(c == 'c', seen));
+                if !any {
+                    self.say("There are no comments here. Enter adds one.");
+                }
+            }
+            KeyCode::Char('v') if self.review().note().is_some_and(|n| self.review().notes[n].sent.is_some()) => {
+                self.review_step(|r, seen| {
+                    r.toggle_done(seen);
+                });
+            }
             KeyCode::Char('v') => self.review_step(|r, _| r.anchor = if r.anchor.is_some() { None } else { Some(r.cursor) }),
             KeyCode::Char(' ') => self.toggle_seen(),
             KeyCode::Char('x') | KeyCode::Delete => {

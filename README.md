@@ -206,8 +206,10 @@ one scroll. It updates as Claude works.
 | Space | mark the file as seen, and go to the next one |
 | Left, Right | fold and unfold a file |
 | Enter | comment on the line, or on lines you've dragged over or picked with `v` |
-| Enter on a comment | change it |
-| `x` | delete the comment under the cursor |
+| `c`, `C` | next and previous comment |
+| Enter on a comment | change it, or say more if you've sent it |
+| `v` on a sent comment | mark it as finished with, or not |
+| `x` | take away the comment under the cursor |
 | `S` | send the comments you've kept |
 | `o` | open the file at this line |
 | `u` | switch between everything on the branch, what isn't committed and what's new since you replied |
@@ -352,6 +354,22 @@ Select some lines in a file, or go to a line in **Changes**, then press Enter. A
 If Claude is working, it reads your comment at its next step. If it's asking you something, or you have a
 half-written message in the chat, your comment waits until that's done, and the bottom bar says so.
 
+**Following up.** Once a comment has been sent, it stays beside its lines in **Changes**:
+
+![A sent comment whose line has changed since, with what it was and is now, one still waiting and one finished with](docs/screenshots/follow-up.svg)
+
+| Shows | Means |
+| --- | --- |
+| sent, not changed yet | the lines and the three either side are the same as when you wrote it |
+| changed nearby | the lines are the same, but something close to them has changed |
+| changed since | the lines themselves have changed, with what they were and are now underneath |
+| done | you've marked it as finished with |
+
+- The bottom bar counts the ones to check, and `c` goes to the next.
+- The comment follows its lines if they move up or down the file.
+- Any change counts, whoever made it. Only you can tell whether it answers the comment.
+- Sent comments are forgotten when you quit coded.
+
 Comments on a pull request work differently, because other people see them. See [Pull requests](#pull-requests).
 
 ![Two selected lines of code, and a comment about them](docs/screenshots/comment.svg)
@@ -451,6 +469,7 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/app/any.rs`, `src/ui/any.rs` | the anything menu |
 | `src/comment.rs`, `src/ui/comment.rs` | writing a comment beside its lines |
 | `src/app/next.rs` | what comes next for a ticket |
+| `src/follow.rs` | finding commented lines again after a change |
 | `src/app/outbox.rs` | sending comments once Claude can take them |
 | `src/pipes.rs` | pipelines, runs and approvals from Azure DevOps |
 | `src/app/pipes.rs`, `src/ui/pipes.rs` | keys and drawing for pipelines |

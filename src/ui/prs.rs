@@ -320,7 +320,7 @@ pub fn draw_vote(app: &App, buf: &mut Buffer, all: Rect, at: usize, confirming: 
             put(buf, a, x + 2, y, "your vote now", fg(DIM));
         }
     }
-    let notes = app.reviews.get(&app.worktree()).map_or(0, |r| r.notes.len());
+    let notes = app.reviews.get(&app.worktree()).map_or(0, |r| r.unsent());
     if notes > 0 {
         let s = if notes == 1 { "" } else { "s" };
         put(buf, a, 0, 7, &format!("{notes} comment{s} not posted yet. S hands them to Claude to post."), fg(AMBER));

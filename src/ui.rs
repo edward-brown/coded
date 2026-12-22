@@ -9,6 +9,7 @@ pub use pipes::STAGES_FROM;
 
 use crate::app::{App, Areas, Button, DIFF_GUTTER, Dialog, Entry, Field, FileView, Focus, Mode, PickKind, PipeTab, Place, Side};
 use crate::diff::{self, DiffLine, Item, Scope};
+use crate::follow::Change as Moved;
 use crate::naming::Kind;
 use crate::repo::Change;
 use crate::review::{At, Branch, Row};
@@ -32,14 +33,14 @@ const BAR: Color = rgb(0x252932);
 const SELECTED: Color = rgb(0x2f3641);
 const FAINT_SELECTED: Color = rgb(0x22262e);
 const LINE: Color = rgb(0x343944);
-const DIM: Color = rgb(0xa3a9b5);
+pub const DIM: Color = rgb(0xa3a9b5);
 const FAINT: Color = rgb(0x8f96a3);
-const WHITE: Color = rgb(0xffffff);
+pub const WHITE: Color = rgb(0xffffff);
 const SOFT: Color = rgb(0xb9bec9);
 const TEAL: Color = rgb(0x7fd1c1);
-const GREEN: Color = rgb(0x8fd19e);
+pub const GREEN: Color = rgb(0x8fd19e);
 const BLUE: Color = rgb(0x8ab8ff);
-const RED: Color = rgb(0xff9d94);
+pub const RED: Color = rgb(0xff9d94);
 const ADDED: Color = rgb(0x1d3226);
 const REMOVED: Color = rgb(0x3a2325);
 const AMBER: Color = rgb(0xf2b866);
@@ -426,7 +427,7 @@ fn segments(buf: &mut Buffer, area: Rect, items: &[(&str, bool, Button)], button
 fn draw_side_tabs(app: &mut App, buf: &mut Buffer, area: Rect) {
     let focused = app.focus == Focus::Files;
     let count = match app.reviews.get(&app.worktree()).filter(|r| r.loaded) {
-        Some(r) => r.files.len(),
+        Some(r) => r.changed_files(),
         None => app.tree().changed().len(),
     };
     let word = if app.prs.on { "Changed" } else { "Changes" };
@@ -541,6 +542,7 @@ fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
                     _ if seen => DIM,
                     diff::What::New => GREEN,
                     diff::What::Edited => BLUE,
+                    diff::What::Same => TEXT,
                     diff::What::Deleted => RED,
                 };
                 put(buf, line_in, x, 0, &fit(&name, end.saturating_sub(x + 1)), fg(colour));
@@ -614,7 +616,7 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     r.lay_out(area.width.saturating_sub(DIFF_GUTTER) as usize, &seen);
     let x = if on_pr { 0 } else { put(buf, title, 0, 0, "Changes", fg(WHITE).add_modifier(Modifier::BOLD)) + 2 };
     let (added, removed) = r.files.iter().fold((0, 0), |(a, d), f| (a + f.added, d + f.removed));
-    let files = if r.files.len() == 1 { "1 file".into() } else { format!("{} files", r.files.len()) };
+    let files = if r.changed_files() == 1 { "1 file".into() } else { format!("{} files", r.changed_files()) };
     if r.loaded && !r.files.is_empty() {
         let x = put(buf, title, x, 0, &files, fg(DIM));
         let x = put(buf, title, x + 2, 0, &format!("+{added}"), fg(GREEN));
@@ -663,11 +665,16 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
                 let what = match file.what {
                     diff::What::New => "new",
                     diff::What::Edited => "",
+                    diff::What::Same => "not changed",
                     diff::What::Deleted => "deleted",
                 };
                 let x = put(buf, line, x + 2, 0, &format!("+{}", file.added), fg(GREEN));
                 let x = if file.removed > 0 { put(buf, line, x + 1, 0, &format!("-{}", file.removed), fg(RED)) } else { x };
-                put(buf, line, x + 2, 0, what, fg(if file.what == diff::What::New { GREEN } else { RED }));
+                put(buf, line, x + 2, 0, what, fg(match file.what {
+                    diff::What::New => GREEN,
+                    diff::What::Same => DIM,
+                    _ => RED,
+                }));
                 if seen.contains(&file.id) {
                     put_right(buf, line, 0, "✓ seen", fg(GREEN));
                 }
@@ -692,19 +699,31 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
                 }
                 put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(if open { TEAL } else { DIM }));
             }
-            At::Note(..) => {
-                // All of it lights up, as Enter and x work on all of it.
+            At::Note(_, n) => {
+                let note = &r.notes[n];
+                // All of it lights up, as the keys work on all of it.
                 let lit = focused && r.rows().get(r.cursor).is_some_and(|c| c.at == row.at);
                 if lit {
                     fill(buf, line, SELECTED);
                 }
-                let x = put(buf, line, DIFF_GUTTER - 2, 0, "┃ ", fg(AMBER));
-                let tail = if lit { "Enter edits, x deletes" } else if on_pr { "not posted" } else { "not sent" };
-                for (_, text) in &row.text {
-                    put(buf, line, x, 0, text, fg(WHITE));
+                let (tail, colour) = match (note.sent, note.done, note.change()) {
+                    (None, ..) if lit => ("Enter edits, x deletes", AMBER),
+                    (None, ..) => (if on_pr { "not posted" } else { "not sent" }, AMBER),
+                    (_, true, _) => ("done", DIM),
+                    (.., Moved::Yes) => ("changed since, have a look", AMBER),
+                    (.., Moved::Near) => ("changed nearby, have a look", AMBER),
+                    (.., Moved::No) => ("sent, not changed yet", BLUE),
+                };
+                let mut x = put(buf, line, DIFF_GUTTER - 2, 0, "┃ ", fg(if note.done { LINE } else { colour }));
+                for (c, text) in &row.text {
+                    x = put(buf, line, x, 0, text, fg(*c));
                 }
                 if row.first {
-                    put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(AMBER));
+                    if let Some(at) = note.sent.filter(|_| !note.done) {
+                        let x = put(buf, line, x, 0, "You", fg(WHITE).add_modifier(Modifier::BOLD));
+                        put(buf, line, x, 0, &format!(", {}, {}", ago(at), note.lines()), fg(DIM));
+                    }
+                    put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(colour));
                 }
             }
         }
@@ -977,7 +996,7 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         if f.marked.is_some() {
             keys.extend([("Enter", "comment on these lines".to_string()), ("Esc", "clear".into())]);
         }
-        let kept = app.reviews.get(&app.worktree()).map_or(0, |r| r.notes.len());
+        let kept = app.reviews.get(&app.worktree()).map_or(0, |r| r.unsent());
         if kept > 0 && !app.prs.on {
             keys.push(("S", format!("send {kept} comment{}", if kept == 1 { "" } else { "s" })));
         }
@@ -1009,8 +1028,16 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         keys.extend([("R", "refresh".into()), ("Esc", "back to sessions".into())]);
         keys
     } else {
-        let notes = app.reviews.get(&app.worktree()).map_or(0, |r| r.notes.len());
+        let r = app.reviews.get(&app.worktree());
+        let (notes, check) = r.map_or((0, 0), |r| (r.unsent(), r.to_check()));
+        if let Some(n) = r.and_then(|r| Some(&r.notes[r.note()?])).filter(|n| n.sent.is_some()) {
+            let done = if n.done { "not finished with" } else { "looks right" };
+            return keys_and_more(buf, area, &[("v", done.to_string()), ("Enter", "say more".into()), ("x", "take it away".into()), ("c C", "next, previous comment".into()), ("o", "open file".into())]);
+        }
         let mut keys = vec![("n N", "next, previous change".to_string()), ("] [", "file".into()), ("Space", "seen".into()), ("Enter", "comment".into())];
+        if check > 0 {
+            keys.insert(0, ("c", format!("{check} comment{} to check", if check == 1 { "" } else { "s" })));
+        }
         if notes > 0 {
             let s = if notes == 1 { "" } else { "s" };
             keys.push(("S", if app.prs.on { format!("have Claude post {notes} comment{s}") } else { format!("send {notes} comment{s}") }));
@@ -1021,9 +1048,13 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         keys.extend([("o", "open file".into()), ("Esc", if app.prs.on { "overview" } else if app.ticket.is_some() { "back to ticket" } else { "back to chat" }.into())]);
         keys
     };
+    keys_and_more(buf, area, &keys);
+}
+
+fn keys_and_more(buf: &mut Buffer, area: Rect, keys: &[(&str, String)]) {
     let more = "Ctrl-G more";
     let mut x = 0;
-    for (key, what) in &keys {
+    for (key, what) in keys {
         if x + width(key) + 1 + width(what) + 2 + width(more) > area.width {
             break;
         }
@@ -1098,7 +1129,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 1 => put(buf, a, 0, 2, "Claude is still working in 1 of them and will stop.", fg(AMBER)),
                 b => put(buf, a, 0, 2, &format!("Claude is still working in {b} of them and will stop."), fg(AMBER)),
             };
-            match app.waiting() + app.reviews.values().map(|r| r.notes.len()).sum::<usize>() {
+            match app.waiting() + app.reviews.values().map(|r| r.unsent()).sum::<usize>() {
                 0 => 0,
                 1 => put(buf, a, 0, 3, "You'll lose 1 comment you haven't sent.", fg(AMBER)),
                 c => put(buf, a, 0, 3, &format!("You'll lose {c} comments you haven't sent."), fg(AMBER)),
