@@ -58,6 +58,11 @@ sizes.
 
 Options after `--` go to every `claude` that coded starts: `coded -- --model opus`.
 
+**Chrome.** Sessions start with `--chrome`, so you can ask Claude to open and control your browser. It needs
+the [Claude in Chrome extension](https://code.claude.com/docs/en/chrome), and `/chrome` in a session shows
+whether it's connected. The browser tools take up some of each session's context, so `coded --no-chrome`
+leaves them out.
+
 ### The anything menu
 
 Ctrl-G Space searches everything at once: sessions, pull requests, pipelines, files, text inside files and

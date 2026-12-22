@@ -41,6 +41,7 @@ Usage: coded [options] [folder] [-- claude options]
   -- claude options Passed to every claude that coded starts, e.g. -- --model opus
 
   --no-alerts       Don't show a notification when a session needs you
+  --no-chrome       Start sessions without Claude in Chrome
   --double-shift    Open the anything menu by tapping Shift twice. Your terminal has
                     to report every key for this, so characters you type with
                     Option or a dead key may stop working
@@ -56,12 +57,13 @@ fn main() -> Result<()> {
         let e = args.split_off(i);
         e[1..].to_vec()
     });
-    let (mut folder, mut alerts, mut double_shift) = (None, true, false);
+    let (mut folder, mut alerts, mut double_shift, mut chrome) = (None, true, false, true);
     for a in args {
         match a.as_str() {
             "-h" | "--help" => return Ok(println!("{HELP}")),
             "-V" | "--version" => return Ok(println!("coded {}", env!("CARGO_PKG_VERSION"))),
             "--no-alerts" => alerts = false,
+            "--no-chrome" => chrome = false,
             "--double-shift" => double_shift = true,
             a if a.starts_with('-') => bail!("unknown option {a}. See coded --help."),
             _ => folder = Some(PathBuf::from(a)),
@@ -73,7 +75,15 @@ fn main() -> Result<()> {
         Ok(_) => bail!("no worktrees found for {}", folder.display()),
         Err(e) => bail!("{} isn't in a git repository coded can read ({e})", folder.display()),
     };
-    run(worktrees, extra.unwrap_or_default(), alerts, double_shift)
+    run(worktrees, claude_options(extra.unwrap_or_default(), chrome), alerts, double_shift)
+}
+
+/// Lets every session use Chrome, unless you've said either way yourself.
+fn claude_options(mut extra: Vec<String>, chrome: bool) -> Vec<String> {
+    if !extra.iter().any(|a| a == "--chrome" || a == "--no-chrome") {
+        extra.push(if chrome { "--chrome" } else { "--no-chrome" }.into());
+    }
+    extra
 }
 
 fn restore() {
@@ -176,6 +186,14 @@ fn main_loop(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sessions_can_use_chrome() {
+        let options = |extra: &[&str], chrome| super::claude_options(extra.iter().map(|a| a.to_string()).collect(), chrome).join(" ");
+        assert_eq!(options(&[], true), "--chrome");
+        assert_eq!(options(&["--model", "opus"], false), "--model opus --no-chrome");
+        assert_eq!(options(&["--no-chrome"], true), "--no-chrome");
+    }
+
     #[test]
     fn changelog_covers_this_version() {
         let newest = include_str!("../CHANGELOG.md").lines().find_map(|l| l.strip_prefix("## ")).unwrap_or("");

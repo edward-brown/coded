@@ -4,6 +4,13 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.16.0 - 2026-12-22
+
+### Added
+
+- Sessions start with `--chrome`, so Claude can open and control Chrome when you ask it to.
+  `coded --no-chrome` turns this off.
+
 ## 0.15.0 - 2026-12-22
 
 ### Added
