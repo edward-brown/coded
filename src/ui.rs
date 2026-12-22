@@ -1,5 +1,6 @@
 //! Drawing. Nothing here changes what the app does, apart from noting where things are.
 mod any;
+mod chats;
 mod comment;
 mod pipes;
 mod prs;
@@ -945,7 +946,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("/", "find file"),
         ("f", "find text"),
         ("b", if app.hide_side { "show side" } else { "hide side" }),
-        ("s", "all sessions"),
+        ("s", "search chats"),
         ("x", "open or close tickets"),
         ("w", "worktree"),
         ("t", "tidy worktrees"),
@@ -1235,6 +1236,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             }
         }
         Dialog::Comment(w) => comment::draw(app, w, buf),
+        Dialog::Chats(c) => chats::draw(app, c, buf, all),
         Dialog::Next(n) => ticket::draw_next(app, n, buf, all),
         Dialog::Find(text) => {
             let line = Rect { y: all.bottom() - 1, height: 1, ..all };
@@ -1299,7 +1301,6 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             let title = match p.kind {
                 PickKind::File => "Find file  ",
                 PickKind::Text => "Find text  ",
-                PickKind::Session => "Session  ",
                 PickKind::Worktree => "Show files from  ",
             };
             let x = put(buf, a, 0, 0, title, bold);
@@ -1327,8 +1328,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                     continue;
                 }
                 let text = if matches!(p.kind, PickKind::File) { fit_left(label, list.width) } else { fit(label, list.width) };
-                let session = app.sessions.iter().find(|s| matches!(p.kind, PickKind::Session) && s.id == p.items[*item].1);
-                put(buf, list, 0, row as u16, &text, fg(session.map_or(TEXT, name_colour)));
+                put(buf, list, 0, row as u16, &text, fg(TEXT));
             }
             Some(Position::new(a.x + x.min(a.width - 1), a.y))
         }

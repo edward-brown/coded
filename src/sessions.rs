@@ -79,48 +79,49 @@ pub struct Scanner {
     seen: HashMap<PathBuf, Transcript>,
 }
 
+/// The transcripts of sessions started somewhere in these worktrees.
+pub fn transcripts(worktrees: &[Worktree]) -> Vec<PathBuf> {
+    let names: Vec<String> = worktrees.iter().map(|w| project_dir_name(&w.path)).collect();
+    let dirs = std::fs::read_dir(config_dir().join("projects")).into_iter().flatten().flatten();
+    // Prefix, because a session may have started in a subfolder.
+    dirs.filter(|d| names.iter().any(|n| d.file_name().to_string_lossy().starts_with(n.as_str())))
+        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .map(|f| f.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .collect()
+}
+
 impl Scanner {
     pub fn scan(&mut self, worktrees: &[Worktree]) -> Vec<Session> {
         let Some(root) = worktrees.first() else { return vec![] };
-        let names: Vec<String> = worktrees.iter().map(|w| project_dir_name(&w.path)).collect();
         let folders = naming::work_folders(worktrees);
         let mut found = Vec::new();
-        for dir in std::fs::read_dir(config_dir().join("projects")).into_iter().flatten().flatten() {
-            let name = dir.file_name().to_string_lossy().into_owned();
-            // Prefix, because a session may have started in a subfolder. The real path is checked below.
-            if !names.iter().any(|n| name.starts_with(n.as_str())) {
-                continue;
+        // Folder names are only a hint. The real path is checked below.
+        for path in transcripts(worktrees) {
+            let Some(id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            let t = self.seen.entry(path.clone()).or_default();
+            let _ = t.read_new(&path);
+            let Some(mut s) = t.session(id, worktrees, &root.path) else { continue };
+            // Claude Code keeps some marks in a folder beside the transcript.
+            let beside = |name: &str| -> Option<Value> {
+                serde_json::from_slice(&std::fs::read(path.with_extension("").join(name)).ok()?).ok()
+            };
+            if let Some(v) = beside("archived.json") {
+                s.archived |= t.is_archived_by(&v);
             }
-            for f in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
-                let path = f.path();
-                if path.extension().is_none_or(|e| e != "jsonl") {
-                    continue;
-                }
-                let Some(id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
-                let t = self.seen.entry(path.clone()).or_default();
-                let _ = t.read_new(&path);
-                let Some(mut s) = t.session(id, worktrees, &root.path) else { continue };
-                // Claude Code keeps some marks in a folder beside the transcript.
-                let beside = |name: &str| -> Option<Value> {
-                    serde_json::from_slice(&std::fs::read(path.with_extension("").join(name)).ok()?).ok()
-                };
-                if let Some(v) = beside("archived.json") {
-                    s.archived |= t.is_archived_by(&v);
-                }
-                if let Some(title) = beside("custom-title.json").and_then(|v| Some(v["customTitle"].as_str()?.to_string())) {
-                    s.title = tidy(&title);
-                }
-                let skill = t.skill();
-                s.kind = skill.map(|(kind, _)| *kind);
-                let args = skill.map_or("", |(_, args)| args.as_str());
-                let worktree = s.worktree.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let branch = worktrees.iter().find(|w| w.path == s.worktree && w.path != root.path);
-                let branch = branch.map(|w| w.branch.as_str()).or(t.branch.as_deref()).unwrap_or("");
-                let clues = naming::Clues { kind: s.kind, args, branch, worktree: &worktree, title: &s.title };
-                let name = naming::name(&clues, &folders);
-                (s.title, s.ticket, s.about) = (name.title, name.ticket, name.about);
-                found.push(s);
+            if let Some(title) = beside("custom-title.json").and_then(|v| Some(v["customTitle"].as_str()?.to_string())) {
+                s.title = tidy(&title);
             }
+            let skill = t.skill();
+            s.kind = skill.map(|(kind, _)| *kind);
+            let args = skill.map_or("", |(_, args)| args.as_str());
+            let worktree = s.worktree.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let branch = worktrees.iter().find(|w| w.path == s.worktree && w.path != root.path);
+            let branch = branch.map(|w| w.branch.as_str()).or(t.branch.as_deref()).unwrap_or("");
+            let clues = naming::Clues { kind: s.kind, args, branch, worktree: &worktree, title: &s.title };
+            let name = naming::name(&clues, &folders);
+            (s.title, s.ticket, s.about) = (name.title, name.ticket, name.about);
+            found.push(s);
         }
         found.sort_by_key(|s| std::cmp::Reverse(s.last_active));
         let mut ids = std::collections::HashSet::new();
@@ -186,7 +187,7 @@ impl Transcript {
                         self.last_active = self.last_active.max(t);
                         if v["origin"]["kind"] == "human" {
                             self.last_prompt_at = t;
-                            self.said = what_you_said(&v["message"]["content"]);
+                            self.said = what_you_said(&v["message"]["content"], 60);
                         }
                     }
                 }
@@ -265,12 +266,12 @@ fn tidy(title: &str) -> String {
 }
 
 /// Your message on one line, with a command as you typed it.
-fn what_you_said(content: &Value) -> String {
+pub fn what_you_said(content: &Value, words: usize) -> String {
     let parts = content.as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
     let text = content.as_str().map_or_else(|| parts.collect::<Vec<_>>().join(" "), String::from);
     let tag = |name: &str| Some(text.split_once(&format!("<{name}>"))?.1.split_once(&format!("</{name}>"))?.0.trim().to_string());
     let text = tag("command-name").map(|c| format!("{c} {}", tag("command-args").unwrap_or_default())).unwrap_or(text);
-    text.split_whitespace().take(60).collect::<Vec<_>>().join(" ")
+    text.split_whitespace().take(words).collect::<Vec<_>>().join(" ")
 }
 
 /// Reads the skill out of "<command-name>/cs-plan</command-name> <command-args>214</command-args>".
@@ -446,7 +447,7 @@ mod tests {
 
     #[test]
     fn remembers_what_you_said() {
-        let said = |v: Value| what_you_said(&v);
+        let said = |v: Value| what_you_said(&v, 60);
         assert_eq!(said(serde_json::json!("Phase 2\n looks good")), "Phase 2 looks good");
         assert_eq!(said(serde_json::json!([{"type": "image"}, {"type": "text", "text": "like this"}])), "like this");
         assert_eq!(said(serde_json::json!("<command-message>cs-plan</command-message>\n<command-name>/cs-plan</command-name>\n<command-args>214</command-args>")), "/cs-plan 214");

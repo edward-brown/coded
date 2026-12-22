@@ -1,5 +1,6 @@
 mod alerts;
 mod app;
+mod chats;
 mod comment;
 mod diff;
 mod files;

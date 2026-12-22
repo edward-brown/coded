@@ -369,6 +369,45 @@ fn sent_comments_stay_and_can_be_finished_with() {
 }
 
 #[test]
+fn screenshots_chats() {
+    use crate::chats::{Hit, Message};
+    let mut d = demo("chats");
+    let now = crate::app::now();
+    let old = |id: &str, title: &str, kind, days: i64| Session { id: id.into(), title: title.into(), kind, last_active: now - days * 86400 - 30, ticket: title[..3].into(), ..d.app.sessions[0].clone() };
+    d.app.all = d.app.sessions.clone();
+    d.app.all.extend([
+        old("f", "188 - Book covers - Research", Some(Kind::Research), 21),
+        old("g", "188 - Book covers - Plan", Some(Kind::Plan), 20),
+        Session { archived: true, ..old("h", "176 - Shop front - Implement", Some(Kind::Implement), 34) },
+    ]);
+    d.app.command(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    // Everything, until you type.
+    assert!(matches!(&d.app.dialog, Some(Dialog::Chats(c)) if c.shown.len() == 5));
+    press(&mut d.app, &"keep the cache".chars().map(KeyCode::Char).collect::<Vec<_>>());
+    let said = |you, days: i64, text: &str| Message { you, at: now - days * 86400 - 30, text: text.into() };
+    let hit = |id: &str, you, days: i64, snippet: &str, count, around| Hit { session: id.into(), at: now - days * 86400 - 30, you, snippet: snippet.into(), count, around };
+    let answer = "Memory. There are only 900 covers, about 40 MB in all. Reading them from disk was no faster than fetching them again, so I'd keep the cache in memory and drop the file one.\n\nThe catch is that the first visit after a restart is slow.";
+    let hits = vec![
+        hit("f", false, 21, "…no faster than fetching them again, so I'd keep the cache in memory and drop the file one. The catch is", 3, vec![said(true, 21, "Should covers be cached on disk or in memory?"), said(false, 21, answer), said(true, 21, "Agreed, go with that")]),
+        hit("g", true, 20, "Yes, keep the cache, but clear it when a cover changes", 1, vec![]),
+        hit("h", false, 34, "…if we keep the cache warm, the first visit is quick too", 1, vec![]),
+        hit("unknown", false, 34, "keep the cache", 1, vec![]),
+    ];
+    d.app.found_chats("keep the".into(), vec![]);
+    d.app.found_chats("keep the cache".into(), hits);
+    check("chats", &mut d.app);
+    // Only this ticket, which has nothing like it.
+    press(&mut d.app, &[KeyCode::Tab]);
+    assert!(matches!(&d.app.dialog, Some(Dialog::Chats(c)) if c.shown.is_empty()));
+    // An archived one comes back into the list when you open it.
+    press(&mut d.app, &[KeyCode::Tab, KeyCode::Down, KeyCode::Down, KeyCode::Down]);
+    assert!(matches!(&d.app.dialog, Some(Dialog::Chats(c)) if c.shown[c.at].0 == "h"));
+    d.app.live_known = false;
+    press(&mut d.app, &[KeyCode::Enter]);
+    assert_eq!(d.app.current().map(|s| s.id.as_str()), Some("h"));
+}
+
+#[test]
 fn screenshots_since() {
     let mut d = demo("since");
     let gift = d.app.worktree();

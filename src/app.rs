@@ -1,5 +1,6 @@
 //! State, and what each key, click and background update does to it.
 mod any;
+mod chats;
 mod next;
 mod outbox;
 mod pipes;
@@ -39,6 +40,7 @@ pub use pipes::{Approve, LogRow, PipeNews, PipeTab, Pipes};
 #[cfg(test)]
 pub use pipes::Overview;
 pub use prs::{News, PrTab, Prs, REVIEW_SKILL};
+pub use chats::Chats;
 pub use next::{Act, Next};
 use outbox::Outgoing;
 pub use ticket::Ticket;
@@ -60,6 +62,8 @@ pub enum Msg {
     Tidied(usize, Vec<String>),
     /// What the files looked like as you replied to a session, and when.
     Recorded(String, i64, Option<Reply>),
+    /// What a search of old chats found, and what it was for.
+    Chats(String, Vec<crate::chats::Hit>),
     News(News),
     Pipes(PipeNews),
 }
@@ -102,7 +106,6 @@ pub enum Button {
 pub enum PickKind {
     File,
     Text,
-    Session,
     Worktree,
 }
 
@@ -119,6 +122,8 @@ pub struct Picker {
 pub enum Dialog {
     Any(Any),
     Pick(Picker),
+    /// Search old chats.
+    Chats(Chats),
     New(NewSession),
     Comment(Writing),
     /// Find in the open file.
@@ -425,7 +430,7 @@ pub struct App {
     pub list_scroll: usize,
     pub archived_count: usize,
     /// Everything found, archived or not.
-    all: Vec<Session>,
+    pub all: Vec<Session>,
     pub live: HashMap<String, Live>,
     /// False until Claude Code has said which sessions are running.
     pub live_known: bool,
@@ -473,6 +478,7 @@ pub struct App {
     /// The last reply to each session, and those that may turn out to be one.
     pub replies: HashMap<String, Reply>,
     pending: HashMap<String, replies::Pending>,
+    chat_jobs: Option<Sender<chats::Job>>,
     trees: HashMap<PathBuf, Tree>,
     /// Worktree picked by hand for a session, until the session moves by itself.
     pinned: HashMap<String, (PathBuf, PathBuf)>,
@@ -557,6 +563,7 @@ impl App {
             outbox: vec![],
             replies: HashMap::new(),
             pending: HashMap::new(),
+            chat_jobs: None,
             trees: HashMap::new(),
             pinned: HashMap::new(),
             fresh: vec![],
@@ -575,6 +582,11 @@ impl App {
     pub fn current(&self) -> Option<&Session> {
         let id = self.selected.as_ref()?;
         self.sessions.iter().find(|s| &s.id == id)
+    }
+
+    /// Any session, whether or not it's in the list.
+    pub fn any_session(&self, id: &str) -> Option<&Session> {
+        self.all.iter().find(|s| s.id == id)
     }
 
     /// The folder on show. A pull request's may not exist yet.
@@ -893,6 +905,7 @@ impl App {
                     t.items = Some(items);
                 }
             }
+            Msg::Chats(query, found) => self.found_chats(query, found),
             Msg::Recorded(id, at, reply) => self.recorded(id, at, reply),
             Msg::News(n) => {
                 self.news(n);
@@ -1395,6 +1408,7 @@ impl App {
                 self.any_typed();
             }
             Some(Dialog::Comment(w)) => w.insert(text),
+            Some(Dialog::Chats(_)) => self.chats_paste(text),
             Some(Dialog::Next(n)) if n.editing => n.command.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c })),
             Some(Dialog::Find(t)) => t.extend(text.chars().filter(|c| !c.is_control())),
             Some(Dialog::Approve(a)) if a.typing => a.comment.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
@@ -1476,8 +1490,7 @@ impl App {
             }
             KeyCode::Char('/') => self.find_file(),
             KeyCode::Char('s') => {
-                let items = self.sessions.iter().map(|s| (s.title.clone(), s.id.clone())).collect();
-                self.dialog = Some(Dialog::Pick(Picker::new(PickKind::Session, items)));
+                self.open_chats();
             }
             KeyCode::Char('w') => {
                 self.leave_prs();
@@ -1890,6 +1903,9 @@ impl App {
         if matches!(self.dialog, Some(Dialog::Next(_))) {
             return self.next_key(k);
         }
+        if matches!(self.dialog, Some(Dialog::Chats(_))) {
+            return self.chats_key(k);
+        }
         if k.code == KeyCode::Esc || (ctrl && k.code == KeyCode::Char('c')) {
             self.dialog = None;
             return;
@@ -1952,7 +1968,7 @@ impl App {
                 _ => {}
             },
             Some(Dialog::Help) => self.dialog = None,
-            Some(Dialog::Next(_)) => {}
+            Some(Dialog::Next(_) | Dialog::Chats(_)) => {}
             Some(Dialog::Vote { .. }) => self.vote_key(k),
             Some(Dialog::Approve(_)) => {}
             Some(Dialog::Tidy(t)) => {
@@ -2013,7 +2029,6 @@ impl App {
                             self.find = p.query.clone();
                             self.visit(path, line.parse().ok());
                         }
-                        PickKind::Session => self.select(value, true),
                         PickKind::Worktree => {
                             if let Some(s) = self.current() {
                                 let (id, from) = (s.id.clone(), s.worktree.clone());

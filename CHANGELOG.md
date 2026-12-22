@@ -4,6 +4,13 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.18.0 - 2026-12-22
+
+### Added
+
+- Ctrl-G `s` searches what was said in every session, not only their titles. It shows the messages around each
+  match, and Ctrl-Y copies them into the chat you're in.
+
 ## 0.17.0 - 2026-12-22
 
 ### Added

@@ -44,7 +44,7 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | `/` | find a file |
 | `f` | find text in every file |
 | `b` | hide or show the left side |
-| `s` | search all sessions |
+| `s` | search old chats |
 | `w` | show a different worktree's files |
 | `t` | tidy up worktrees |
 | `a` | show or hide archived sessions |
@@ -87,6 +87,20 @@ add this to `~/.zshrc`:
 - To see Shift, coded asks the terminal to report every key. It then can't see characters you type with
   Option, such as `#` on a UK Mac keyboard, or accents made with two keys. Pasting them still works.
 - In Rider, double Shift is Search Everywhere, so Rider may take it first.
+
+### Searching old chats
+
+Ctrl-G `s` searches what you and Claude said in every session, including archived ones.
+
+![Searching for "keep the cache" finds three sessions, with what was said around the first match](docs/screenshots/chats.svg)
+
+- It finds messages with all your words in them. Ones with the words together come first, then the newest.
+  Session titles count too.
+- Enter opens the session. Claude Code can't jump to the message, so scroll up or search there.
+- Ctrl-Y copies what was said into the prompt of the chat you're in, for you to add to and send.
+- Tab narrows it to the ticket you're on.
+- It only covers what was said, not the commands Claude ran or the files it read. Claude Code deletes old
+  sessions after a while, and those can't be found.
 
 ### The session list
 
@@ -462,6 +476,7 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/markdown.rs` | Markdown preview |
 | `src/diff.rs` | comparing files |
 | `src/plan.rs`, `src/app/ticket.rs`, `src/ui/ticket.rs` | how far a ticket has got, and its page |
+| `src/chats.rs`, `src/app/chats.rs`, `src/ui/chats.rs` | searching old chats |
 | `src/since.rs`, `src/app/replies.rs` | what has changed since you replied |
 | `src/review.rs` | the list of changes, what you've seen and comments |
 | `src/prs.rs` | pull requests from Azure DevOps |
