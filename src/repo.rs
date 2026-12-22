@@ -60,6 +60,12 @@ fn parse_worktrees(text: &str) -> Vec<Worktree> {
     all
 }
 
+/// The main branch's latest commit, as last fetched.
+pub fn main_commit(dir: &Path) -> Option<String> {
+    let all = ["origin/HEAD", "origin/main", "origin/master", "main", "master"];
+    all.iter().find_map(|b| git_line(dir, &["rev-parse", "--verify", "--quiet", &format!("{b}^{{commit}}")]))
+}
+
 /// The commit this worktree branched from, so "changed" means everything done on the branch.
 pub fn base(dir: &Path) -> String {
     let remote_head = git_line(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);

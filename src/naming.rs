@@ -121,7 +121,7 @@ fn first_ticket(s: &str) -> Option<&str> {
     s.split(|c: char| !c.is_alphanumeric()).find(|w| is_ticket(w))
 }
 
-fn leading_ticket(s: &str) -> Option<&str> {
+pub fn leading_ticket(s: &str) -> Option<&str> {
     let n = s.trim_start_matches('#');
     let end = n.find(|c: char| !c.is_ascii_digit()).unwrap_or(n.len());
     let next = n[end..].chars().next();

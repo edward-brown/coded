@@ -4,6 +4,14 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.13.0 - 2026-12-22
+
+### Added
+
+- Each ticket in the session list shows how far it has got, such as "phase 3 of 4", from its `plan.md`.
+- A page for each ticket, with its phases, tasks, checks, what changed from the plan and its sessions. Click
+  the ticket or press Ctrl-G `i`.
+
 ## 0.12.0 - 2026-12-22
 
 ### Added

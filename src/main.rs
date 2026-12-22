@@ -7,6 +7,7 @@ mod markdown;
 mod naming;
 mod paths;
 mod pipes;
+mod plan;
 mod prs;
 mod repo;
 mod review;

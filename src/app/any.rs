@@ -303,6 +303,7 @@ impl App {
     fn any_actions(&self) -> Vec<Found> {
         let mut all = vec![
             ("New session".to_string(), "start claude ticket worktree", Go::Command('n')),
+            ("How far this ticket has got".into(), "ticket plan phases progress status", Go::Command('i')),
             ("Find text in files".into(), "search grep", Go::Command('f')),
             ("Show files from another worktree".into(), "switch branch", Go::Command('w')),
             ("Tidy worktrees".into(), "remove clean delete", Go::Command('t')),

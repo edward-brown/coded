@@ -3,6 +3,7 @@ mod any;
 mod outbox;
 mod pipes;
 mod prs;
+mod ticket;
 
 use crate::files::Tree;
 use crate::alerts;
@@ -11,6 +12,7 @@ use crate::diff::{self, FileDiff, Item, Scope};
 use crate::markdown::Row;
 use crate::naming::{self, Kind};
 use crate::paths;
+use crate::plan::{self, Work};
 use crate::prs::Remote;
 use crate::review::{self, At, Branch, Note, Review};
 use crate::repo::{self, Change, Worktree};
@@ -35,6 +37,7 @@ pub use pipes::{Approve, LogRow, PipeNews, PipeTab, Pipes};
 pub use pipes::Overview;
 pub use prs::{News, PrTab, Prs, REVIEW_SKILL};
 use outbox::Outgoing;
+pub use ticket::Ticket;
 use prs::Then;
 
 pub enum Msg {
@@ -42,7 +45,7 @@ pub enum Msg {
     Output,
     /// Session id at the start, and process id.
     Exited(String, u32),
-    Scan { worktrees: Vec<Worktree>, sessions: Vec<Session>, live: Option<HashMap<String, Live>> },
+    Scan { worktrees: Vec<Worktree>, sessions: Vec<Session>, live: Option<HashMap<String, Live>>, work: HashMap<String, Work> },
     Changes(PathBuf, BTreeMap<PathBuf, Change>),
     Doc(u64, Doc),
     FileList(PathBuf, Vec<String>),
@@ -427,6 +430,10 @@ pub struct App {
     pub follow: bool,
     /// Tickets whose sessions are on show.
     open_tickets: std::collections::HashSet<String>,
+    /// How far each ticket has got.
+    pub work: HashMap<String, Work>,
+    /// The ticket whose page is open. Files and changes you open from it are in front.
+    pub ticket: Option<Ticket>,
     pub file: Option<FileView>,
     pub focus: Focus,
     pub prefix: bool,
@@ -515,6 +522,8 @@ impl App {
             session_scroll: 0,
             follow: false,
             open_tickets: std::collections::HashSet::new(),
+            work: HashMap::new(),
+            ticket: None,
             file: None,
             focus: Focus::Main,
             prefix: false,
@@ -641,12 +650,6 @@ impl App {
         self.follow = true;
         if let Some(s) = self.current().filter(|s| !self.is_live(&s.id)) {
             let ticket = s.ticket.clone();
-            self.open_tickets.insert(ticket);
-        }
-    }
-
-    fn toggle_ticket(&mut self, ticket: String) {
-        if !self.open_tickets.remove(&ticket) {
             self.open_tickets.insert(ticket);
         }
     }
@@ -794,7 +797,10 @@ impl App {
             Msg::Input(Event::FocusLost) => self.focused = false,
             Msg::Input(_) => {}
             Msg::Exited(key, pid) => self.exited(&key, pid),
-            Msg::Scan { worktrees, sessions, live } => self.scanned(worktrees, sessions, live),
+            Msg::Scan { worktrees, sessions, live, work } => {
+                self.work = work;
+                self.scanned(worktrees, sessions, live);
+            }
             Msg::Changes(w, c) => {
                 if let Some(t) = self.trees.get_mut(&w) {
                     t.set_changes(c);
@@ -976,7 +982,7 @@ impl App {
     fn alert(&self, was: &HashMap<String, Live>) {
         for (id, l) in self.live.iter().filter(|_| self.alerts) {
             let stopped = l.status != Status::Working && was.get(id).is_some_and(|w| w.status == Status::Working);
-            let looking = self.focused && !self.pipes.on && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
+            let looking = self.focused && !self.pipes.on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
             if stopped
                 && !looking
                 && let Some(s) = self.all.iter().find(|s| &s.id == id)
@@ -1089,6 +1095,7 @@ impl App {
         if self.prs.on {
             return self.show_pr_tab(PrTab::Claude);
         }
+        self.ticket = None;
         self.file = None;
         self.reviewing = false;
         self.focus = Focus::Main;
@@ -1098,7 +1105,9 @@ impl App {
 
     /// Goes back from a file or the changes to what they belong to.
     fn leave(&mut self) {
+        let ticket = self.ticket.take();
         if self.prs.on { self.show_pr_tab(PrTab::Overview) } else { self.show_chat() }
+        self.ticket = ticket;
     }
 
     /// Resumes the selected session in the main pane, unless it's already running somewhere.
@@ -1355,6 +1364,7 @@ impl App {
                     && !self.pipes.on
                     && !self.reviewing
                     && !self.on_overview()
+                    && !self.on_ticket()
                     && let Some(t) = self.selected.as_ref().and_then(|id| self.terms.get(id))
                 {
                     t.paste(text);
@@ -1387,7 +1397,7 @@ impl App {
         }
     }
 
-    fn command(&mut self, k: KeyEvent) {
+    pub fn command(&mut self, k: KeyEvent) {
         // Most of these are about sessions, so go back to them first.
         if self.pipes.on && !matches!(k.code, KeyCode::Char(' ' | 'l' | 'b' | 'm' | '?' | 'q' | 't')) {
             self.leave_pipes();
@@ -1401,6 +1411,7 @@ impl App {
             }
             KeyCode::Char(' ') => self.open_any(),
             KeyCode::Char('c') => self.show_chat(),
+            KeyCode::Char('i') => self.show_this_ticket(),
             KeyCode::Char('d') => self.show_changes_tab(),
             KeyCode::Char('l') if self.pipes.on => self.leave_pipes(),
             KeyCode::Char('l') => self.show_pipes(),
@@ -1637,6 +1648,9 @@ impl App {
         }
         if self.prs.on {
             return self.pr_pane_key(k);
+        }
+        if self.on_ticket() {
+            return self.ticket_key(k);
         }
         let Some(id) = self.selected.clone() else { return };
         match self.terms.get(&id) {
@@ -1987,7 +2001,7 @@ impl App {
             if click && row < entries.len() {
                 match entries.swap_remove(row) {
                     Entry::Session { at, .. } => self.select(self.sessions[at].id.clone(), true),
-                    Entry::Ticket { ticket, .. } => self.toggle_ticket(ticket),
+                    Entry::Ticket { ticket, .. } => self.click_ticket(ticket),
                     Entry::Heading(_) => {}
                 }
             }
@@ -2043,6 +2057,10 @@ impl App {
                     r.anchor = None;
                     r.move_to(row);
                     self.drag = Some(Drag::Review { from: (x, y), row });
+                }
+            } else if self.on_ticket() {
+                if let Some(t) = &mut self.ticket {
+                    t.scroll = t.scroll.saturating_add_signed(wheel);
                 }
             } else if self.on_overview() {
                 self.prs.scroll = self.prs.scroll.saturating_add_signed(wheel);
@@ -2177,14 +2195,16 @@ impl Picker {
 fn spawn_scanner(root: PathBuf, first: Vec<Worktree>, tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let mut scanner = sessions::Scanner::default();
+        let mut tracker = plan::Tracker::default();
         let mut worktrees = first;
         for round in 0u64.. {
             if round % 3 == 2 {
                 worktrees = repo::worktrees(&root).unwrap_or(worktrees);
             }
             let sessions = scanner.scan(&worktrees);
+            let work = tracker.look(&worktrees, &sessions);
             let live = sessions::live();
-            if tx.send(Msg::Scan { worktrees: worktrees.clone(), sessions, live }).is_err() {
+            if tx.send(Msg::Scan { worktrees: worktrees.clone(), sessions, live, work }).is_err() {
                 return;
             }
             std::thread::sleep(Duration::from_secs(2));

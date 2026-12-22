@@ -99,6 +99,7 @@ fn demo(name: &str) -> Demo {
         app.live.insert(id.into(), Live { pid: 0, status, background: false, cwd: root.clone() });
     }
     app.live_known = true;
+    app.work = crate::plan::Tracker::default().look(&app.worktrees, &app.sessions);
     app.selected = Some("a".into());
     app.reveal_selected();
     let changes = repo::changes(&gift).unwrap();
@@ -112,7 +113,7 @@ fn check(name: &str, app: &mut App) {
     for _ in 0..2 {
         terminal.draw(|f| ui::draw(app, f, true)).unwrap();
     }
-    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.pipes.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
     let path = Path::new(OUT).join(format!("{name}.svg"));
     if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
@@ -407,7 +408,7 @@ fn pull_requests_leave_your_session_where_it_was() {
     assert!(at("Needs your review") < at("Your PRs") && at("Your PRs") < at("You have voted"));
     assert_eq!((app.prs.to_do(), app.selected.as_deref()), (2, None));
     // Someone else's scan of sessions mustn't pull you out.
-    app.handle(Msg::Scan { worktrees: vec![], sessions: app.sessions.clone(), live: Some(app.live.clone()) });
+    app.handle(Msg::Scan { worktrees: vec![], sessions: app.sessions.clone(), live: Some(app.live.clone()), work: app.work.clone() });
     assert!(app.prs.on && app.selected.is_none());
     press(app, &[KeyCode::Char(']'), KeyCode::Char(']')]);
     assert_eq!(app.prs.selected, Some(415));
@@ -456,7 +457,7 @@ fn tickets_open_close_and_follow_the_selected_session() {
     assert_eq!(app.numbered(), [2, 1, 3]);
     let (sessions, mut live) = (app.sessions.clone(), app.live.clone());
     live.get_mut("c").unwrap().status = Status::Ready;
-    app.handle(Msg::Scan { worktrees: vec![], sessions, live: Some(live) });
+    app.handle(Msg::Scan { worktrees: vec![], sessions, live: Some(live), work: Default::default() });
     assert_eq!(app.numbered(), [1, 0, 2, 4, 3]);
 }
 
@@ -516,6 +517,45 @@ fn screenshots_comment() {
     press(&mut d.app, &[KeyCode::Enter]);
     d.app.handle(Msg::Input(Event::Paste("What if the card belongs to someone else?\n\nAdd a test where the code is real but another customer bought it.".into())));
     check("comment", &mut d.app);
+}
+
+#[test]
+fn screenshots_ticket() {
+    let mut d = demo("ticket");
+    d.app.command(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    check("ticket", &mut d.app);
+}
+
+#[test]
+fn a_tickets_page_leads_to_its_plan_and_changes_and_back() {
+    let mut d = demo("ticket-page");
+    let draw = |a: &mut App| {
+        let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+        t.draw(|f| ui::draw(a, f, true)).unwrap();
+        t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+    };
+    d.app.select("d".into(), false);
+    d.app.click_ticket("214".into());
+    assert!(d.app.on_ticket());
+    assert_eq!(d.app.current().map(|s| s.ticket.as_str()), Some("214"));
+    // Starts on the phase that was finished last.
+    assert_eq!(d.app.ticket.as_ref().unwrap().at, 1);
+    assert!(draw(&mut d.app).contains("2 of 3 checks passed"));
+    press(&mut d.app, &[KeyCode::Down, KeyCode::Char('p')]);
+    assert!(d.app.file.as_ref().is_some_and(|f| f.path.ends_with("docs/work/214-gift-cards/plan.md")));
+    press(&mut d.app, &[KeyCode::Esc]);
+    assert!(d.app.on_ticket());
+    press(&mut d.app, &[KeyCode::Char('d')]);
+    assert!(d.app.reviewing);
+    press(&mut d.app, &[KeyCode::Esc]);
+    assert!(d.app.on_ticket());
+    press(&mut d.app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down]);
+    assert_eq!(d.app.ticket.as_ref().unwrap().at, 3);
+    // Clicking it again closes it, and the session comes back.
+    d.app.click_ticket("214".into());
+    assert!(d.app.on_ticket());
+    press(&mut d.app, &[KeyCode::Esc]);
+    assert!(d.app.ticket.is_none());
 }
 
 #[test]
@@ -594,19 +634,13 @@ first and charges the rest to their payment card.
 const PLAN: &str = "\
 # 214: Gift cards at checkout
 
-| Status | **Approved** |
+| Status | **Approved** 2026-12-18 by Ed |
 | --- | --- |
 | Branch | `feature/214-giftCards` |
 
 ## Goal
 
 Customers can pay for some or all of an order with a **gift card**.
-
-## Phases
-
-- [x] Store gift cards and their balances
-- [x] Take a gift card at checkout
-- [ ] Put the money back when an order is refunded
 
 ## Decisions
 
@@ -615,9 +649,45 @@ Customers can pay for some or all of an order with a **gift card**.
 | More than one card per order? | No, one for now | Nobody has asked for it, and refunds get much harder |
 | What if it doesn't cover the order? | Charge the rest to the payment card | Customers expect it |
 
+## Phases
+
+### Phase 1: Store gift cards and their balances
+
+- [x] Add the table and its migration
+- [x] Read and spend a balance
+
+**Checks**
+- `dotnet test tests/GiftCards`: all pass ✅ 9 passed
+
+### Phase 2: Take the gift card off first at checkout
+
+- [x] Spend the gift card, then charge what's left
+- [x] Show what came off on the receipt
+
+**Checks**
+- `dotnet test tests/Orders`: all pass ✅ 12 passed
+- An order the card covers in full charges nothing ✅ charged 0.00
+- Manual: pay for a book with a gift card in the shop
+
 ```csharp
 var fromGift = Math.Min(giftCard.Balance, order.Total);
 ```
+
+### Phase 3: Put the money back for refunds
+
+- [ ] Work out how much of the refund came from the card
+- [ ] Add it back to the balance
+
+**Checks**
+- `dotnet test tests/Refunds`: all pass
+
+### Phase 4: Show the balance in the account page
+
+- [ ] Add it under saved cards
+
+## Changes during implementation
+
+- 2026-12-21: A used-up card is kept, so refunds have somewhere to go
 ";
 
 const CODE_BEFORE: &str = "\

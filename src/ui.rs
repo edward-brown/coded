@@ -3,6 +3,7 @@ mod any;
 mod comment;
 mod pipes;
 mod prs;
+mod ticket;
 
 pub use pipes::STAGES_FROM;
 
@@ -216,6 +217,9 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     } else if app.on_overview() || (app.prs.on && app.prs.current().is_none()) {
         prs::draw_overview(app, buf, main);
         None
+    } else if app.on_ticket() {
+        ticket::draw(app, buf, title, main);
+        None
     } else {
         draw_chat(app, buf, title, main)
     };
@@ -340,7 +344,7 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
         scroll = scroll.min(at.saturating_sub(1)).max((at + 1).saturating_sub(height));
     }
     app.session_scroll = scroll;
-    let lit = if app.file.is_some() { FAINT_SELECTED } else { SELECTED };
+    let lit = if app.file.is_some() || app.on_ticket() { FAINT_SELECTED } else { SELECTED };
     let widest = |e: &Entry| if let Entry::Ticket { ticket, .. } = e { width(ticket) } else { 0 };
     let ticket_width = entries.iter().map(widest).max().unwrap_or(0);
     let mut number = entries.iter().take(scroll).filter(|e| matches!(e, Entry::Session { .. })).count();
@@ -360,8 +364,18 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
                 put(buf, text, 2, 0, ticket, fg(FAINT));
                 let count = if *open { String::new() } else { count.to_string() };
                 let x = ticket_width + 3;
-                put(buf, text, x, 0, &fit(name, text.width.saturating_sub(x + width(&count) + 1)), fg(TEXT));
-                put_right(buf, text, 0, &count, fg(DIM));
+                let shown = app.ticket.as_ref().is_some_and(|t| t.id == *ticket) && app.on_ticket();
+                if shown {
+                    fill(buf, line, SELECTED);
+                }
+                let room = text.width.saturating_sub(x);
+                let right = ticket::progress(app, ticket, width(name), room).unwrap_or(vec![(fg(DIM), count)]);
+                let room = room.saturating_sub(ticket::spans_width(&right) + 1);
+                put(buf, text, x, 0, &fit(name, room), if shown { fg(WHITE).add_modifier(Modifier::BOLD) } else { fg(TEXT) });
+                let mut at = x + room + 1;
+                for (style, s) in &right {
+                    at = put(buf, text, at, 0, s, *style);
+                }
                 continue;
             }
             Entry::Session { at, filed } => (&app.sessions[*at], *filed),
@@ -875,6 +889,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("Space", "anything"),
         ("n", "new session"),
         ("c", "chat"),
+        ("i", "ticket"),
         ("e", "files"),
         ("d", "changes"),
         ("o", "overview"),
@@ -948,10 +963,12 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         }
         keys.extend([("] [", "changed files".into()), ("f", "find".into()), ("v", "select".into())]);
         if f.marked.is_none() {
-            let back = if app.reviewing { "back to changes" } else if app.prs.on { "back to overview" } else { "back to chat" };
+            let back = if app.reviewing { "back to changes" } else if app.prs.on { "back to overview" } else if app.ticket.is_some() { "back to ticket" } else { "back to chat" };
             keys.push(("Esc", back.into()));
         }
         keys
+    } else if app.on_ticket() {
+        [("Enter", "open the session"), ("p", "plan"), ("d", "changes"), ("Up Down", "phase"), ("Esc", "back to chat")].map(|(k, w)| (k, w.to_string())).to_vec()
     } else if app.prs.on && !app.reviewing {
         let mut keys: Vec<(&str, String)> = Vec::new();
         if let Some(p) = app.prs.current() {
@@ -973,7 +990,7 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         if app.prs.on {
             keys.extend([("V", "vote".into()), ("Tab", "Claude".into())]);
         }
-        keys.extend([("o", "open file".into()), ("Esc", if app.prs.on { "overview" } else { "back to chat" }.into())]);
+        keys.extend([("o", "open file".into()), ("Esc", if app.prs.on { "overview" } else if app.ticket.is_some() { "back to ticket" } else { "back to chat" }.into())]);
         keys
     };
     let more = "Ctrl-G more";
@@ -1007,7 +1024,7 @@ fn footer(app: &App, buf: &mut Buffer, area: Rect) {
     if matches!(app.dialog, Some(Dialog::Comment(_))) {
         return;
     }
-    if !app.prefix && app.focus == Focus::Main && (app.pipes.on || app.file.is_some() || app.reviewing || app.on_overview()) {
+    if !app.prefix && app.focus == Focus::Main && (app.pipes.on || app.file.is_some() || app.reviewing || app.on_overview() || app.on_ticket()) {
         return local_keys(app, buf, area);
     }
     let lead = if app.prefix { "Now press" } else { "Ctrl-G then" };

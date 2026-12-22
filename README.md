@@ -34,6 +34,7 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | `x` | open every ticket, or close them all |
 | `n` | new session |
 | `c` | back to the chat |
+| `i` | how far this session's ticket has got |
 | `e` | the Files tab (arrows, Enter) |
 | `d` | the Changes tab |
 | `r` | pull requests, and back to sessions |
@@ -84,11 +85,40 @@ add this to `~/.zshrc`:
 ### The session list
 
 - **Happening now** has the sessions that are working or asking you something, with those asking first.
-- **Everything else** has the rest under their tickets. Click a ticket to open or close it.
+- **Everything else** has the rest under their tickets. Click a ticket to open it and
+  see [how far it has got](#where-a-ticket-is-up-to). Click again to close it.
 - A session moves between the two as it starts and stops. When the one you're on stops, its ticket opens
   so you don't lose it.
 - The ticket is worked out as in [session names](#session-names) below. For sessions that didn't run one
   of those skills, it comes from the worktree or branch.
+
+### Where a ticket is up to
+
+Beside each ticket in the list is how far it has got, read from its `plan.md`:
+
+| Shows | Means |
+| --- | --- |
+| researched | it has a `research.md` but no plan yet |
+| needs sign-off | the plan's status isn't "Approved" |
+| ready to build | approved, and nothing is ticked |
+| `■■■□` phase 3 of 4 | which phase is next, with finished ones in green |
+| built | every phase is finished |
+| PR open | it has an open pull request. This shows once your pull requests have been fetched |
+| merged | the finished plan is on the main branch, as last fetched |
+
+Click the ticket, or press Ctrl-G `i`, for the whole picture:
+
+![A ticket's phases, the checks for one of them, what changed from the plan and its sessions](docs/screenshots/ticket.svg)
+
+- Up and Down move between phases, to see their tasks and checks. It opens on the one finished last.
+- `p` opens the plan at that phase, `d` opens the changes and Enter opens the session.
+- Clicking an open ticket again closes it in the list.
+
+coded reads `docs/work/214-anything/plan.md`. If several worktrees have a copy, it takes the one with the most
+ticked, then the one in the ticket's own worktree. It needs a **Status** row
+or line that starts with "Approved", and headings such as `### Phase 2: Name` with ticked tasks (`- [x]`)
+under them. A phase is finished when all its tasks are ticked. Under **Checks**, `✅` or `❌` after a check says
+how it went.
 
 ### Starting a session
 
@@ -288,7 +318,7 @@ Comments on a pull request work differently, because other people see them. See 
 
 Markdown opens as a preview. Press `p` for the source.
 
-![A plan in Markdown, with its task list, tables and code block laid out](docs/screenshots/markdown.svg)
+![A plan in Markdown, with its tables and task list laid out](docs/screenshots/markdown.svg)
 
 ### Tidying worktrees
 
@@ -370,6 +400,7 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/viewer.rs` | file viewer |
 | `src/markdown.rs` | Markdown preview |
 | `src/diff.rs` | comparing files |
+| `src/plan.rs`, `src/app/ticket.rs`, `src/ui/ticket.rs` | how far a ticket has got, and its page |
 | `src/review.rs` | the list of changes, what you've seen and comments |
 | `src/prs.rs` | pull requests from Azure DevOps |
 | `src/app/prs.rs`, `src/ui/prs.rs` | keys and drawing for pull requests |
