@@ -147,3 +147,13 @@ fn main_loop(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn changelog_covers_this_version() {
+        let newest = include_str!("../CHANGELOG.md").lines().find_map(|l| l.strip_prefix("## ")).unwrap_or("");
+        let version = newest.split(' ').next();
+        assert_eq!(version, Some(env!("CARGO_PKG_VERSION")), "Cargo.toml and the top of CHANGELOG.md must agree");
+    }
+}

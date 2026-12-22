@@ -1,0 +1,78 @@
+# Changelog
+
+What changed in each version of coded, newest first. `coded --version` shows which one you have.
+
+Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
+
+## 0.6.0 - 2026-12-22
+
+### Added
+
+- A Changes tab beside Files, showing every changed file in one scroll. It updates as Claude works.
+- Marking files as seen. They stay folded until their changes are different.
+- Comments beside changed lines, kept there until `S` puts them all in the chat.
+- A choice between everything on the branch and what isn't committed.
+- A switch in the file viewer to show a file with its changes in place, and keys to move between
+  changes and changed files.
+- This changelog.
+
+### Changed
+
+- The bottom bar shows the keys for the file or changes on screen.
+
+## 0.5.0 - 2026-12-22
+
+### Added
+
+- A new session form with a skill, a ticket and a description. Claude starts with that skill straight
+  away, in the ticket's existing worktree if it has one.
+- Desktop notifications when a session finishes or needs an answer. `--no-alerts` turns them off.
+- Comments on lines of a file, which go into the chat unsent.
+- Clickable paths in files and in the chat, and clickable links in Markdown previews.
+- Text search in the open file, and across every file in the worktree.
+- Panes you can resize by dragging, and a key to hide the left side. Sizes are remembered.
+- Tidying of worktrees that are merged or no longer needed. Branches are always kept.
+- A list of all the keys.
+
+## 0.4.0 - 2026-12-22
+
+The first version on GitHub.
+
+### Added
+
+- Screenshots in the README, drawn by the tests so they can't go out of date.
+
+### Changed
+
+- New sessions start in their own new worktree unless you choose the main folder.
+
+## 0.3.0 - 2026-12-22
+
+### Added
+
+- A preview for Markdown files, with a key to switch to the source.
+
+## 0.2.0 - 2026-12-22
+
+### Added
+
+- Session names in the form "[ticket] - [short description] - [type]", with a colour for each type, for
+  sessions that ran `/cs-research`, `/cs-plan` or `/cs-implement`.
+- A key to show archived sessions.
+
+### Changed
+
+- Archived sessions are hidden.
+
+## 0.1.0 - 2026-12-22
+
+The first version.
+
+### Added
+
+- A list of a repository's Claude Code sessions, with which ones are working and which need you.
+- A file explorer that follows the selected session's worktree and marks new and edited files.
+- One main pane that shows either the session's chat or a file, with syntax colours and marks beside
+  changed lines.
+- Finding files, searching sessions, starting sessions and choosing a different worktree.
+- Protection against opening a session that's already open in another terminal.

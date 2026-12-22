@@ -187,6 +187,8 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 
 ## Working on it
 
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
+
 | File | Holds |
 | --- | --- |
 | `src/app.rs` | state, keys, mouse, background updates |
