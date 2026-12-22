@@ -1,0 +1,337 @@
+//! Draws the README's screenshots with the app's own drawing code, on a made-up project.
+//!
+//! `cargo test` fails when they no longer match the app. To redraw them:
+//!
+//!     UPDATE_SCREENSHOTS=1 cargo test screenshots
+use crate::app::App;
+use crate::naming::Kind;
+use crate::repo;
+use crate::sessions::{Live, Session, Status};
+use crate::term::Term;
+use crate::ui;
+use ratatui::backend::{Backend, TestBackend};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Position;
+use ratatui::style::{Color, Modifier};
+use ratatui::{Terminal, layout::Size};
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+use unicode_width::UnicodeWidthStr;
+
+const SIZE: Size = Size { width: 132, height: 36 };
+const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/screenshots");
+
+struct Demo {
+    dir: PathBuf,
+    app: App,
+}
+
+impl Drop for Demo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn write(root: &Path, file: &str, text: &str) {
+    let path = root.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn demo(name: &str) -> Demo {
+    let dir = std::env::temp_dir().join(format!("coded-shot-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // macOS keeps its temporary folder behind a link, and git reports the real path.
+    let dir = dir.canonicalize().unwrap();
+    let root = dir.join("Paperback");
+    std::fs::create_dir_all(&root).unwrap();
+    write(&root, "src/Orders/CheckoutService.cs", CODE_BEFORE);
+    write(&root, "src/Orders/Order.cs", "namespace Paperback.Orders;\n");
+    write(&root, "src/Catalogue/Book.cs", "namespace Paperback.Catalogue;\n");
+    write(&root, "web/package.json", "{ \"name\": \"paperback-web\" }\n");
+    write(&root, "README.md", "# Paperback\n");
+    write(&root, ".gitignore", ".claude/worktrees/\n");
+    let git = |dir: &Path, args: &[&str]| {
+        let mut all = vec!["-c", "user.name=Demo", "-c", "user.email=demo@example.com", "-c", "commit.gpgsign=false"];
+        all.extend(args);
+        repo::git(dir, &all).unwrap();
+    };
+    git(&root, &["init", "--quiet", "--initial-branch=main"]);
+    git(&root, &["add", "--all"]);
+    git(&root, &["commit", "--quiet", "--message=Start"]);
+    for (folder, branch) in [("214-gift-cards", "feature/214-giftCards"), ("231-faster-search", "feature/231-fasterSearch")] {
+        git(&root, &["worktree", "add", "--quiet", "-b", branch, &format!(".claude/worktrees/{folder}")]);
+    }
+    let gift = root.join(".claude/worktrees/214-gift-cards");
+    write(&gift, "src/Orders/CheckoutService.cs", CODE_AFTER);
+    write(&gift, "src/Orders/GiftCard.cs", "namespace Paperback.Orders;\n\npublic sealed record GiftCard(string Code, decimal Balance);\n");
+    write(&gift, "docs/work/214-gift-cards/plan.md", PLAN);
+
+    let worktrees = repo::worktrees(&root).unwrap();
+    let (mut app, now) = (App::idle(worktrees, vec![], channel().0, channel().0), crate::app::now());
+    let search = root.join(".claude/worktrees/231-faster-search");
+    let session = |id: &str, title: &str, kind, worktree: &Path, minutes: i64| Session {
+        id: id.into(),
+        title: title.into(),
+        kind,
+        archived: false,
+        start_dir: root.clone(),
+        worktree: worktree.into(),
+        // Half a minute in, so the age can't tick over while drawing.
+        last_active: now - minutes * 60 - 30,
+    };
+    app.sessions = vec![
+        session("a", "214 - Gift cards - Implement", Some(Kind::Implement), &gift, 2),
+        session("b", "231 - Faster search - Research", Some(Kind::Research), &search, 11),
+        session("c", "214 - Gift cards - Plan", Some(Kind::Plan), &gift, 64),
+        session("d", "Tidy up the build scripts", None, &root, 190),
+        session("e", "214 - Gift cards - Research", Some(Kind::Research), &gift, 1500),
+    ];
+    for (id, status) in [("a", Status::YourTurn), ("b", Status::Working)] {
+        app.live.insert(id.into(), Live { pid: 0, status, background: false, cwd: root.clone() });
+    }
+    app.live_known = true;
+    app.selected = Some("a".into());
+    let changes = repo::changes(&gift).unwrap();
+    app.tree().set_changes(changes);
+    Demo { dir, app }
+}
+
+fn check(name: &str, app: &mut App) {
+    let mut terminal = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    // The first draw sets the sizes that the second one uses.
+    for _ in 0..2 {
+        terminal.draw(|f| ui::draw(app, f, true)).unwrap();
+    }
+    let cursor = (app.file.is_none()).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let drawn = svg(terminal.backend().buffer(), cursor);
+    let path = Path::new(OUT).join(format!("{name}.svg"));
+    if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
+        std::fs::create_dir_all(OUT).unwrap();
+        std::fs::write(&path, drawn).unwrap();
+        return;
+    }
+    let saved = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(shapes(&saved) == shapes(&drawn), "{} is out of date. Run: UPDATE_SCREENSHOTS=1 cargo test screenshots", path.display());
+}
+
+/// Just what's drawn, as tools may add metadata to image files.
+fn shapes(svg: &str) -> Vec<&str> {
+    svg.lines().filter(|l| ["<rect ", "<text ", "<path "].iter().any(|t| l.starts_with(t))).collect()
+}
+
+fn hex(c: Color, default: &str) -> String {
+    match c {
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        _ => default.into(),
+    }
+}
+
+fn svg(buf: &Buffer, cursor: Option<Position>) -> String {
+    const W: f32 = 8.4;
+    const H: f32 = 18.0;
+    const PAD: f32 = 12.0;
+    let area = buf.area;
+    let (width, height) = (area.width as f32 * W + PAD * 2.0, area.height as f32 * H + PAD * 2.0);
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width:.0} {height:.0}\" width=\"{width:.0}\" height=\"{height:.0}\" \
+         font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace\" font-size=\"14\">\n\
+         <rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#15171c\"/>\n"
+    );
+    for y in 0..area.height {
+        let top = y as f32 * H + PAD;
+        let mut x = 0;
+        while x < area.width {
+            let bg = buf[(x, y)].bg;
+            let from = x;
+            while x < area.width && buf[(x, y)].bg == bg {
+                x += 1;
+            }
+            let fill = hex(bg, "#15171c");
+            if fill != "#15171c" {
+                let (left, wide) = (from as f32 * W + PAD, (x - from) as f32 * W);
+                writeln!(out, "<rect x=\"{left:.1}\" y=\"{top:.1}\" width=\"{wide:.1}\" height=\"{H:.1}\" fill=\"{fill}\"/>").unwrap();
+            }
+        }
+        let mut x = 0;
+        while x < area.width {
+            let cell = &buf[(x, y)];
+            let look = (cell.fg, cell.modifier);
+            let from = x;
+            let mut text = String::new();
+            // One word at a time, and symbols alone, as widths differ between fonts.
+            loop {
+                text.push_str(buf[(x, y)].symbol());
+                x += (buf[(x, y)].symbol().width() as u16).max(1);
+                let alone = |x: u16| !buf[(x, y)].symbol().is_ascii();
+                let space = |x: u16| buf[(x, y)].symbol() == " ";
+                if x >= area.width || alone(from) || alone(x) || space(x) || (buf[(x, y)].fg, buf[(x, y)].modifier) != look {
+                    break;
+                }
+            }
+            let shown = text.trim();
+            let from = from + (text.len() - text.trim_start().len()) as u16;
+            if shown.is_empty() {
+                continue;
+            }
+            let left = from as f32 * W + PAD;
+            let mut style = String::new();
+            if look.1.contains(Modifier::BOLD) {
+                style.push_str(" font-weight=\"bold\"");
+            }
+            if look.1.contains(Modifier::ITALIC) {
+                style.push_str(" font-style=\"italic\"");
+            }
+            if look.1.contains(Modifier::UNDERLINED) {
+                style.push_str(" text-decoration=\"underline\"");
+            }
+            let (base, fill) = (top + 13.5, hex(look.0, "#d8dbe2"));
+            if let "│" | "─" | "┬" | "┼" | "▎" = shown {
+                // Drawn as shapes, so lines join up in every font.
+                let (cx, cy, r) = (left + W / 2.0, top + H / 2.0, left + W);
+                let line = match shown {
+                    "│" => format!("M{cx:.1} {top:.1}V{:.1}", top + H),
+                    "─" => format!("M{left:.1} {cy:.1}H{r:.1}"),
+                    "┬" => format!("M{left:.1} {cy:.1}H{r:.1}M{cx:.1} {cy:.1}V{:.1}", top + H),
+                    "┼" => format!("M{left:.1} {cy:.1}H{r:.1}M{cx:.1} {top:.1}V{:.1}", top + H),
+                    _ => format!("M{:.1} {top:.1}V{:.1}", left + 1.0, top + H),
+                };
+                let thick = if shown == "▎" { 2 } else { 1 };
+                writeln!(out, "<path d=\"{line}\" stroke=\"{fill}\" stroke-width=\"{thick}\"/>").unwrap();
+                continue;
+            }
+            let escaped = shown.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let long = shown.width() as f32 * W;
+            writeln!(
+                out,
+                "<text x=\"{left:.1}\" y=\"{base:.1}\" fill=\"{fill}\"{style} textLength=\"{long:.1}\">{escaped}</text>"
+            )
+            .unwrap();
+        }
+    }
+    if let Some(c) = cursor {
+        let (x, y) = (c.x as f32 * W + PAD, c.y as f32 * H + PAD);
+        writeln!(out, "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{W:.1}\" height=\"{H:.1}\" fill=\"#d8dbe2\"/>").unwrap();
+    }
+    out + "</svg>\n"
+}
+
+#[test]
+fn screenshots_chat() {
+    let mut d = demo("chat");
+    // The first draw works out the pane's size, which the terminal needs to start with.
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
+    let pane = d.app.areas.main;
+    let rule = "─".repeat(pane.width as usize - 1);
+    let bottom = pane.height - 4;
+    let screen = format!("{CHAT}\x1b[{bottom};1H\x1b[38;2;91;98;112m {rule}\r\n\x1b[0m ❯ \r\n\x1b[38;2;91;98;112m {rule}\x1b[0m\r\n   auto mode on (shift+tab to cycle)\x1b[{};4H", bottom + 1);
+    write(&d.dir, "screen", &screen.replace("\r\n", "\n").replace('\n', "\r\n"));
+    let args = ["-c".to_string(), "cat screen; sleep 30".to_string()];
+    let term = Term::start("sh", &args, &d.dir, (pane.height, pane.width), |_| ()).unwrap();
+    let began = Instant::now();
+    while !term.contents().contains("to cycle)") {
+        assert!(began.elapsed() < Duration::from_secs(10), "the demo chat never appeared");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    d.app.terms.insert("a".into(), term);
+    check("chat", &mut d.app);
+}
+
+#[test]
+fn screenshots_preview() {
+    let mut d = demo("preview");
+    let path = d.app.worktree().join("docs/work/214-gift-cards/plan.md");
+    d.app.open_file_now(path);
+    check("markdown", &mut d.app);
+}
+
+#[test]
+fn screenshots_code() {
+    let mut d = demo("code");
+    let path = d.app.worktree().join("src/Orders/CheckoutService.cs");
+    d.app.open_file_now(path);
+    check("code", &mut d.app);
+}
+
+const CHAT: &str = "\
+\x1b[1m ❯ Carry on with phase 2\x1b[0m
+
+ \x1b[38;2;143;209;158m●\x1b[0m \x1b[1mEdit\x1b[0m(src/Orders/CheckoutService.cs)
+   ⎿  Added 5 lines
+
+ \x1b[38;2;143;209;158m●\x1b[0m \x1b[1mBash\x1b[0m(dotnet test --filter Checkout)
+   ⎿  Passed: 14, Failed: 0
+
+ ● Phase 2 is done. Checkout now takes a gift card first and charges
+   the rest to the customer's card.
+
+   - An expired or empty gift card is ignored.
+   - The order records how much each one paid.
+
+   Shall I start phase 3, refunds?
+";
+
+const PLAN: &str = "\
+# 214: Gift cards at checkout
+
+| Status | **Approved** |
+| --- | --- |
+| Branch | `feature/214-giftCards` |
+
+## Goal
+
+Customers can pay for some or all of an order with a **gift card**.
+
+## Phases
+
+- [x] Store gift cards and their balances
+- [x] Take a gift card at checkout
+- [ ] Put the money back when an order is refunded
+
+## Decisions
+
+| Question | Decision | Why |
+| --- | --- | --- |
+| More than one card per order? | No, one for now | Nobody has asked for it, and refunds get much harder |
+| What if it doesn't cover the order? | Charge the rest to the payment card | Customers expect it |
+
+```csharp
+var fromGift = Math.Min(giftCard.Balance, order.Total);
+```
+";
+
+const CODE_BEFORE: &str = "\
+namespace Paperback.Orders;
+
+public sealed class CheckoutService(IPayments payments)
+{
+    public async Task<Receipt> PayAsync(Order order, Card card)
+    {
+        await payments.ChargeAsync(card, order.Total);
+        return new Receipt(order.Id, order.Total);
+    }
+}
+";
+
+const CODE_AFTER: &str = "\
+namespace Paperback.Orders;
+
+public sealed class CheckoutService(IPayments payments, IGiftCards giftCards)
+{
+    public async Task<Receipt> PayAsync(Order order, Card card, string? giftCode)
+    {
+        // Use the gift card first, then charge what's left
+        var giftCard = await giftCards.FindAsync(giftCode);
+        var fromGift = Math.Min(giftCard?.Balance ?? 0, order.Total);
+
+        await giftCards.SpendAsync(giftCard, fromGift);
+        await payments.ChargeAsync(card, order.Total - fromGift);
+        return new Receipt(order.Id, order.Total, fromGift);
+    }
+}
+";

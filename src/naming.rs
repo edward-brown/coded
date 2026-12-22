@@ -1,0 +1,177 @@
+//! Names sessions "[ticket] - [short description] - [type]" from the skill they ran.
+//!
+//! Only what coded shows changes. The session keeps its own name in Claude Code and Rider.
+use crate::repo::Worktree;
+use std::collections::HashMap;
+
+/// To name and colour sessions for another skill, add it here and to `ALL`. Colours are in `ui.rs`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Research,
+    Plan,
+    Implement,
+}
+
+impl Kind {
+    const ALL: [Kind; 3] = [Kind::Research, Kind::Plan, Kind::Implement];
+
+    fn skill(self) -> &'static str {
+        match self {
+            Kind::Research => "cs-research",
+            Kind::Plan => "cs-plan",
+            Kind::Implement => "cs-implement",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Research => "Research",
+            Kind::Plan => "Plan",
+            Kind::Implement => "Implement",
+        }
+    }
+
+    pub fn from_skill(name: &str) -> Option<Kind> {
+        let name = name.trim().trim_start_matches('/');
+        Self::ALL.into_iter().find(|k| k.skill() == name)
+    }
+}
+
+/// Ticket number to short description, from folders such as docs/work/214-gift-cards-at-checkout.
+pub fn work_folders(worktrees: &[Worktree]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for w in worktrees {
+        for e in std::fs::read_dir(w.path.join("docs/work")).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some((ticket, rest)) = name.split_once('-')
+                && is_ticket(ticket)
+                && !rest.is_empty()
+            {
+                map.entry(ticket.into()).or_insert_with(|| words(rest));
+            }
+        }
+    }
+    map
+}
+
+pub struct Clues<'a> {
+    pub kind: Kind,
+    /// What was typed after the skill's name.
+    pub args: &'a str,
+    pub branch: &'a str,
+    pub worktree: &'a str,
+    /// The session's own name.
+    pub title: &'a str,
+}
+
+pub fn name(c: &Clues, folders: &HashMap<String, String>) -> String {
+    let ticket = first_ticket(c.args)
+        .or_else(|| c.branch.rsplit('/').next().and_then(leading_ticket))
+        .or_else(|| leading_ticket(c.worktree))
+        .or_else(|| leading_ticket(c.title));
+    let from_folder = ticket.and_then(|t| folders.get(t)).cloned();
+    let from_title = || {
+        // A title that is just the command again says nothing.
+        (!c.title.starts_with('/')).then(|| describe(c.title, ticket)).filter(|d| !d.is_empty())
+    };
+    let from_worktree = || {
+        leading_ticket(c.worktree)?;
+        Some(words(c.worktree.split_once('-')?.1)).filter(|d| !d.is_empty())
+    };
+    let description = from_folder.or_else(from_title).or_else(from_worktree);
+    [ticket, description.as_deref(), Some(c.kind.label())].into_iter().flatten().collect::<Vec<_>>().join(" - ")
+}
+
+fn is_ticket(s: &str) -> bool {
+    (2..=7).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The first whole number of two digits or more, so "phase 2" isn't taken for a ticket.
+fn first_ticket(s: &str) -> Option<&str> {
+    s.split(|c: char| !c.is_alphanumeric()).find(|w| is_ticket(w))
+}
+
+fn leading_ticket(s: &str) -> Option<&str> {
+    let n = s.trim_start_matches('#');
+    let end = n.find(|c: char| !c.is_ascii_digit()).unwrap_or(n.len());
+    let next = n[end..].chars().next();
+    (is_ticket(&n[..end]) && !next.is_some_and(char::is_alphanumeric)).then_some(&n[..end])
+}
+
+/// Takes the ticket off the front of a title and the type off its end.
+fn describe(title: &str, ticket: Option<&str>) -> String {
+    let edge = |c: char| c.is_whitespace() || "-:#–—".contains(c);
+    let mut s = title.trim_matches(edge);
+    if let Some(rest) = ticket.and_then(|t| s.strip_prefix(t)) {
+        s = rest.trim_matches(edge);
+    }
+    if let Some((rest, last)) = s.rsplit_once(edge)
+        && ["research", "plan", "planning", "implement", "implementation"].contains(&last.to_lowercase().as_str())
+    {
+        s = rest.trim_matches(edge);
+    }
+    s.into()
+}
+
+/// "faster-api-search" becomes "Faster API search".
+fn words(slug: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for w in slug.split(['-', '_']).filter(|w| !w.is_empty()) {
+        out.push(match w {
+            "eva" => "Eva".into(),
+            "api" | "aws" | "csv" | "cve" | "hr" | "isms" | "mcp" | "pdf" | "pr" | "sql" | "ui" => w.to_uppercase(),
+            _ if out.is_empty() => {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            }
+            _ => w.into(),
+        });
+    }
+    out.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(kind: Kind, args: &str, branch: &str, worktree: &str, title: &str) -> String {
+        let folders = [("214".to_string(), words("gift-cards-at-checkout"))].into();
+        name(&Clues { kind, args, branch, worktree, title }, &folders)
+    }
+
+    #[test]
+    fn uses_the_work_folder_so_every_session_on_a_ticket_matches() {
+        let want = "214 - Gift cards at checkout - Research";
+        assert_eq!(named(Kind::Research, "214 focus on refunds", "main", "App", "Some generated title"), want);
+        assert_eq!(named(Kind::Research, "AB#214", "main", "App", "x"), want);
+        assert_eq!(named(Kind::Research, "https://dev.azure.com/o/p/_workitems/edit/214", "", "", "x"), want);
+    }
+
+    #[test]
+    fn finds_the_ticket_on_the_branch_when_it_was_not_typed() {
+        assert_eq!(named(Kind::Implement, "", "feature/214-giftCards", "x", "y"), "214 - Gift cards at checkout - Implement");
+        assert_eq!(named(Kind::Implement, "phase 2", "main", "214-gift", "y"), "214 - Gift cards at checkout - Implement");
+    }
+
+    #[test]
+    fn falls_back_to_the_title_then_the_worktree() {
+        assert_eq!(named(Kind::Implement, "231", "", "", "231 - Faster search implementation"), "231 - Faster search - Implement");
+        assert_eq!(named(Kind::Plan, "231", "", "", "231 - Faster search - Plan"), "231 - Faster search - Plan");
+        assert_eq!(named(Kind::Plan, "198", "", "198-email-receipts", "/cs-plan 198"), "198 - Email receipts - Plan");
+        assert_eq!(named(Kind::Plan, "900", "", "App", "/cs-plan 900"), "900 - Plan");
+        assert_eq!(named(Kind::Research, "should we use Redis", "main", "App", "Redis options"), "Redis options - Research");
+    }
+
+    #[test]
+    fn writes_folder_names_as_words() {
+        assert_eq!(words("faster-api-search"), "Faster API search");
+        assert_eq!(words("sql_backups"), "SQL backups");
+        assert_eq!(words("état-du-jour"), "État du jour");
+    }
+
+    #[test]
+    fn knows_the_three_skills() {
+        assert_eq!(Kind::from_skill("/cs-plan"), Some(Kind::Plan));
+        assert_eq!(Kind::from_skill("cs-pr"), None);
+    }
+}
