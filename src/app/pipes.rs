@@ -209,7 +209,7 @@ impl App {
         }
     }
 
-    fn refresh_pipes(&mut self) {
+    pub(super) fn refresh_pipes(&mut self) {
         self.pipes.asked = Some(Instant::now());
         self.ask_pipes(PipeJob::Overview);
         if let Some(p) = self.pipes.selected.filter(|_| self.pipes.on) {

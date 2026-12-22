@@ -754,3 +754,111 @@ fn pipelines_leave_your_session_where_it_was() {
     assert_eq!(app.selected.as_deref(), Some("a"));
     assert!(screen(app).contains("Pipelines 2"));
 }
+
+/// The demo with everything fetched, back on sessions, with the menu open and its files listed.
+fn demo_any(name: &str) -> Demo {
+    let mut d = demo_pipes(name);
+    d.app.press(Button::PrList(false));
+    d.app.select("a".into(), false);
+    d.app.open_any();
+    let files = ["src/Orders/GiftCard.cs", "src/Orders/CheckoutService.cs", "docs/work/214-gift-cards/plan.md", "src/Catalogue/Pipe.cs"];
+    d.app.handle(Msg::FileList(d.app.worktree(), files.map(String::from).to_vec()));
+    d
+}
+
+fn typed(app: &mut App, text: &str) {
+    press(app, &text.chars().map(KeyCode::Char).collect::<Vec<_>>());
+}
+
+fn first(app: &App) -> Option<crate::app::Go> {
+    let Some(Dialog::Any(a)) = &app.dialog else { return None };
+    a.shown.get(a.at).map(|f| f.go.clone())
+}
+
+#[test]
+fn screenshots_anything() {
+    let mut d = demo_any("any");
+    typed(&mut d.app, "gift");
+    let hit = |place: &str, text: &str| (place.to_string(), text.to_string());
+    let found = vec![hit("src/Orders/CheckoutService.cs:8", "var giftCard = await giftCards.FindAsync(giftCode);"), hit("docs/work/214-gift-cards/plan.md:24", "- [ ] Refund to the gift card first")];
+    d.app.handle(Msg::Found("gift".into(), found));
+    check("anything", &mut d.app);
+}
+
+#[test]
+fn typing_a_tab_takes_you_to_it() {
+    use crate::app::Go;
+    let mut d = demo_any("any-tabs");
+    let app = &mut d.app;
+    let mut go = |text: &str| {
+        app.open_any();
+        app.handle(Msg::FileList(app.worktree(), vec!["src/pipelines/Pipelines.cs".into()]));
+        typed(app, text);
+        press(app, &[KeyCode::Enter]);
+        (app.pipes.on, app.prs.on, app.reviewing, app.dialog.is_none())
+    };
+    // Whatever else has the same name, the tab comes first.
+    assert_eq!(go("pipelines"), (true, false, false, true));
+    assert_eq!(go("prs"), (false, true, false, true));
+    assert_eq!(go("pull req"), (false, true, false, true));
+    assert_eq!(go("sessions"), (false, false, false, true));
+    assert_eq!(go("changes"), (false, false, true, true));
+    assert_eq!(go("chat"), (false, false, false, true));
+    assert_eq!(go("PIPE"), (false, false, false, false));
+    app.dialog = None;
+    // Without Azure DevOps there's nowhere to go.
+    app.prs.remote = None;
+    app.open_any();
+    typed(app, "pipelines");
+    assert!(!matches!(first(app), Some(Go::Tab(_))));
+}
+
+#[test]
+fn finds_anything_and_opens_it() {
+    use crate::app::Go;
+    let mut d = demo_any("any-find");
+    let app = &mut d.app;
+    // It starts with what's waiting for you.
+    assert_eq!(first(app), Some(Go::Session("c".into())));
+    typed(app, "gcard");
+    assert_eq!(first(app), Some(Go::File("src/Orders/GiftCard.cs".into())));
+    press(app, &[KeyCode::Backspace; 5]);
+    typed(app, "412");
+    press(app, &[KeyCode::Enter]);
+    assert_eq!((app.prs.on, app.prs.selected), (true, Some(412)));
+    app.open_any();
+    typed(app, "vote");
+    press(app, &[KeyCode::Enter]);
+    assert!(matches!(app.dialog, Some(Dialog::Vote { .. })));
+    app.dialog = None;
+    app.open_any();
+    typed(app, "to production");
+    press(app, &[KeyCode::Enter]);
+    assert_eq!((app.pipes.on, app.pipes.selected), (true, Some(2)));
+    // Tab narrows it to one kind.
+    app.open_any();
+    press(app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab]);
+    typed(app, "b");
+    let Some(Dialog::Any(a)) = &app.dialog else { panic!() };
+    assert!(!a.shown.is_empty() && a.shown.iter().all(|f| matches!(f.go, Go::Pipeline(_))));
+}
+
+#[test]
+fn two_taps_of_shift_open_the_menu() {
+    use ratatui::crossterm::event::{KeyEventKind, ModifierKeyCode};
+    let mut d = demo("shift");
+    let app = &mut d.app;
+    let key = |app: &mut App, code, kind| app.handle(Msg::Input(Event::Key(KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind))));
+    let shift = KeyCode::Modifier(ModifierKeyCode::LeftShift);
+    let tap = |app: &mut App, code| {
+        key(app, code, KeyEventKind::Press);
+        key(app, code, KeyEventKind::Release);
+    };
+    // Typing two capitals isn't a double tap.
+    tap(app, shift);
+    tap(app, KeyCode::Char('A'));
+    tap(app, shift);
+    assert!(app.dialog.is_none());
+    tap(app, shift);
+    assert!(matches!(app.dialog, Some(Dialog::Any(_))));
+}

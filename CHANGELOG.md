@@ -4,6 +4,15 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.11.0 - 2026-12-22
+
+### Added
+
+- The anything menu, on Ctrl-G Space. It searches sessions, pull requests, pipelines, files, text and
+  actions together, and starts with what's waiting for you.
+- Typing the name of a tab in it, such as "pipelines", takes you there.
+- `--double-shift` opens it by tapping Shift twice, in terminals that report Shift on its own.
+
 ## 0.10.0 - 2026-12-22
 
 ### Added

@@ -1,4 +1,5 @@
 //! Drawing. Nothing here changes what the app does, apart from noting where things are.
+mod any;
 mod pipes;
 mod prs;
 
@@ -293,7 +294,7 @@ fn look(s: Status, frame: usize) -> (&'static str, &'static str, Color) {
     }
 }
 
-fn age(secs: i64) -> String {
+pub fn age(secs: i64) -> String {
     match secs.max(0) {
         s if s < 60 => "now".into(),
         s if s < 3600 => format!("{}m", s / 60),
@@ -864,6 +865,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
     let numbers = if n == 1 { "1".into() } else { format!("1-{n}") };
     [
         (numbers.as_str(), "switch"),
+        ("Space", "anything"),
         ("n", "new session"),
         ("c", "chat"),
         ("e", "files"),
@@ -1217,6 +1219,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             put(buf, a, 0, a.height - 1, &text, fg(colour));
             None
         }
+        Dialog::Any(a) => Some(any::draw(app, buf, all, a)),
         Dialog::Pick(p) => {
             let a = popup(buf, all, if p.kind == PickKind::Text { 130 } else { 90 }, 20);
             let title = match p.kind {

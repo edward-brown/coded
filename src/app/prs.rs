@@ -141,7 +141,7 @@ impl App {
         self.watch_current();
     }
 
-    fn refresh_prs(&mut self) {
+    pub(super) fn refresh_prs(&mut self) {
         self.prs.asked = Some(Instant::now());
         self.ask(Job::List);
     }

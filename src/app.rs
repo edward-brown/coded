@@ -1,4 +1,5 @@
 //! State, and what each key, click and background update does to it.
+mod any;
 mod pipes;
 mod prs;
 
@@ -18,7 +19,7 @@ use crate::viewer::{self, Doc};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
 use std::collections::{BTreeMap, HashMap};
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+pub use any::{Any, FILTERS, Go, Sort};
 pub use pipes::{Approve, LogRow, PipeNews, PipeTab, Pipes};
 #[cfg(test)]
 pub use pipes::Overview;
@@ -103,6 +105,7 @@ pub struct Picker {
 }
 
 pub enum Dialog {
+    Any(Any),
     Pick(Picker),
     New(NewSession),
     Comment(String),
@@ -397,6 +400,8 @@ pub struct App {
     pub reviews: HashMap<PathBuf, Review>,
     pub prs: Prs,
     pub pipes: Pipes,
+    /// When Shift was last tapped, with nothing pressed since.
+    shift: Option<Instant>,
     /// Changes you've marked as seen, by `FileDiff::id`.
     pub seen: std::collections::HashSet<u64>,
     /// Tabs and switches as last drawn.
@@ -491,6 +496,7 @@ impl App {
             reviews: HashMap::new(),
             prs: Prs::default(),
             pipes: Pipes::default(),
+            shift: None,
             seen: std::collections::HashSet::new(),
             buttons: vec![],
             change_list: vec![],
@@ -773,7 +779,12 @@ impl App {
     pub fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Output => {}
-            Msg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => self.key(k),
+            Msg::Input(Event::Key(k)) => {
+                self.shift_key(k);
+                if k.kind != KeyEventKind::Release && !matches!(k.code, KeyCode::Modifier(_)) {
+                    self.key(capitals(k));
+                }
+            }
             Msg::Input(Event::Paste(t)) => self.paste(&t),
             Msg::Input(Event::Mouse(m)) => self.mouse(m),
             Msg::Input(Event::FocusGained) => self.focused = true,
@@ -828,6 +839,9 @@ impl App {
                 }
             }
             Msg::FileList(w, files) => {
+                if w == self.worktree() && matches!(self.dialog, Some(Dialog::Any(_))) {
+                    return self.any_files(files);
+                }
                 if w == self.worktree()
                     && let Some(Dialog::Pick(p)) = &mut self.dialog
                     && matches!(p.kind, PickKind::File)
@@ -837,6 +851,9 @@ impl App {
                 }
             }
             Msg::Found(query, found) => {
+                if matches!(self.dialog, Some(Dialog::Any(_))) {
+                    return self.any_text(query, found);
+                }
                 if let Some(Dialog::Pick(p)) = &mut self.dialog
                     && p.kind == PickKind::Text
                     && p.query == query
@@ -850,8 +867,14 @@ impl App {
                     t.items = Some(items);
                 }
             }
-            Msg::News(n) => self.news(n),
-            Msg::Pipes(n) => self.pipe_news(n),
+            Msg::News(n) => {
+                self.news(n);
+                self.find_anything();
+            }
+            Msg::Pipes(n) => {
+                self.pipe_news(n);
+                self.find_anything();
+            }
             Msg::Tidied(gone, problems) => {
                 let said = match (gone, problems.first()) {
                     (1, None) => "Removed 1 worktree. Its branch is still there.".into(),
@@ -1309,6 +1332,10 @@ impl App {
                 p.query.extend(text.chars().filter(|c| !c.is_control()));
                 self.requery();
             }
+            Some(Dialog::Any(a)) => {
+                a.query.extend(text.chars().filter(|c| !c.is_control()));
+                self.any_typed();
+            }
             Some(Dialog::Comment(t)) => t.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             Some(Dialog::Find(t)) => t.extend(text.chars().filter(|c| !c.is_control())),
             Some(Dialog::Approve(a)) if a.typing => a.comment.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
@@ -1358,7 +1385,7 @@ impl App {
 
     fn command(&mut self, k: KeyEvent) {
         // Most of these are about sessions, so go back to them first.
-        if self.pipes.on && !matches!(k.code, KeyCode::Char('l' | 'b' | 'm' | '?' | 'q' | 't')) {
+        if self.pipes.on && !matches!(k.code, KeyCode::Char(' ' | 'l' | 'b' | 'm' | '?' | 'q' | 't')) {
             self.leave_pipes();
         }
         match k.code {
@@ -1368,6 +1395,7 @@ impl App {
                     self.select(s.id.clone(), true);
                 }
             }
+            KeyCode::Char(' ') => self.open_any(),
             KeyCode::Char('c') => self.show_chat(),
             KeyCode::Char('d') => self.show_changes_tab(),
             KeyCode::Char('l') if self.pipes.on => self.leave_pipes(),
@@ -1899,6 +1927,7 @@ impl App {
                     _ => {}
                 }
             }
+            Some(Dialog::Any(_)) => self.any_key(k),
             Some(Dialog::Pick(p)) => match k.code {
                 KeyCode::Up => p.selected = p.selected.saturating_sub(1),
                 KeyCode::Down => p.selected = (p.selected + 1).min(p.shown.len().saturating_sub(1)),
@@ -2124,6 +2153,18 @@ impl App {
         }
         true
     }
+}
+
+/// With every key reported, Caps Lock is left for us to apply.
+fn capitals(mut k: KeyEvent) -> KeyEvent {
+    if let KeyCode::Char(c) = k.code
+        && k.state.contains(KeyEventState::CAPS_LOCK)
+        && (k.modifiers - KeyModifiers::SHIFT).is_empty()
+        && c.is_lowercase()
+    {
+        k.code = KeyCode::Char(c.to_uppercase().next().unwrap_or(c));
+    }
+    k
 }
 
 impl Picker {

@@ -52,7 +52,7 @@ pub fn list_height(app: &App) -> u16 {
     app.prs.list.as_ref().map_or(1, |l| list_rows(l).len()) as u16
 }
 
-fn mark(app: &App, p: &Pr) -> (&'static str, Color) {
+pub fn mark(app: &App, p: &Pr) -> (&'static str, Color) {
     if p.group == Group::Yours {
         // The mark says what your reviewers think.
         return match p.reviewers.iter().map(|r| r.vote).filter(|v| *v != 0).min() {

@@ -38,6 +38,9 @@ Usage: coded [options] [folder] [-- claude options]
   -- claude options Passed to every claude that coded starts, e.g. -- --model opus
 
   --no-alerts       Don't show a notification when a session needs you
+  --double-shift    Open the anything menu by tapping Shift twice. Your terminal has
+                    to report every key for this, so characters you type with
+                    Option or a dead key may stop working
   -h, --help        Show this help
   -V, --version     Show the version
 
@@ -50,12 +53,13 @@ fn main() -> Result<()> {
         let e = args.split_off(i);
         e[1..].to_vec()
     });
-    let (mut folder, mut alerts) = (None, true);
+    let (mut folder, mut alerts, mut double_shift) = (None, true, false);
     for a in args {
         match a.as_str() {
             "-h" | "--help" => return Ok(println!("{HELP}")),
             "-V" | "--version" => return Ok(println!("coded {}", env!("CARGO_PKG_VERSION"))),
             "--no-alerts" => alerts = false,
+            "--double-shift" => double_shift = true,
             a if a.starts_with('-') => bail!("unknown option {a}. See coded --help."),
             _ => folder = Some(PathBuf::from(a)),
         }
@@ -66,7 +70,7 @@ fn main() -> Result<()> {
         Ok(_) => bail!("no worktrees found for {}", folder.display()),
         Err(e) => bail!("{} isn't in a git repository coded can read ({e})", folder.display()),
     };
-    run(worktrees, extra.unwrap_or_default(), alerts)
+    run(worktrees, extra.unwrap_or_default(), alerts, double_shift)
 }
 
 fn restore() {
@@ -74,7 +78,7 @@ fn restore() {
     ratatui::restore();
 }
 
-fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>, alerts: bool) -> Result<()> {
+fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>, alerts: bool, double_shift: bool) -> Result<()> {
     // A panic in a background thread mustn't scribble over the screen.
     let main_thread = std::thread::current().id();
     let hook = std::panic::take_hook();
@@ -85,11 +89,19 @@ fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>, alerts: bool) -> Resu
         }
     }));
     let mut terminal = ratatui::try_init()?;
-    if terminal::supports_keyboard_enhancement().unwrap_or(false) {
-        execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+    let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
+    if enhanced {
+        let mut flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        if double_shift {
+            // Shift is only reported by itself when every key is.
+            flags |= KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+                | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
+        }
+        execute!(stdout(), PushKeyboardEnhancementFlags(flags))?;
     }
     execute!(stdout(), EnableBracketedPaste, EnableFocusChange, EnableMouseCapture)?;
-    let result = main_loop(&mut terminal, worktrees, extra, alerts);
+    let result = main_loop(&mut terminal, worktrees, extra, alerts, double_shift && !enhanced);
     restore();
     result
 }
@@ -99,6 +111,7 @@ fn main_loop(
     worktrees: Vec<repo::Worktree>,
     extra: Vec<String>,
     alerts: bool,
+    no_shift: bool,
 ) -> Result<()> {
     const FRAME: Duration = Duration::from_millis(16);
     const TICK: Duration = Duration::from_secs(1);
@@ -108,6 +121,9 @@ fn main_loop(
     app.load_layout();
     app.load_seen();
     app.load_looked();
+    if no_shift {
+        app.say("This terminal doesn't report Shift on its own. Ctrl-G Space opens the anything menu.");
+    }
     let tx = app.sender();
     std::thread::spawn(move || {
         while let Ok(e) = event::read() {

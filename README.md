@@ -30,6 +30,7 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | Key | Does |
 | --- | --- |
 | `1`-`9` | switch to the session with that number |
+| Space | the anything menu |
 | `x` | open every ticket, or close them all |
 | `n` | new session |
 | `c` | back to the chat |
@@ -54,6 +55,31 @@ Ctrl-G twice sends one Ctrl-G to Claude. Drag the dividers to resize the panes. 
 sizes.
 
 Options after `--` go to every `claude` that coded starts: `coded -- --model opus`.
+
+### The anything menu
+
+Ctrl-G Space searches everything at once: sessions, pull requests, pipelines, files, text inside files and
+actions.
+
+![Searching for "gift" finds a session, a pull request, files and lines of text](docs/screenshots/anything.svg)
+
+- Before you type, it shows what's waiting for you, then recent sessions and the tabs.
+- Type a tab's name to go there: Sessions, PRs, Pipelines, Changes, Files or Chat.
+- Tab narrows it to one kind. Up and Down move, Enter opens and Esc closes.
+- Files match on a few letters of their name, so `gcs` finds `GiftCardStore.cs`. Text needs three letters or
+  more.
+- Files and text come from the worktree you're on.
+- The first time you open it, it fetches your pull requests and pipelines so it can search them.
+
+**Tapping Shift twice.** Start coded with `--double-shift` to open the menu that way too. To always have it,
+add this to `~/.zshrc`:
+
+    alias coded='coded --double-shift'
+
+- Your terminal has to support the Kitty keyboard protocol. coded tells you if it doesn't.
+- To see Shift, coded asks the terminal to report every key. It then can't see characters you type with
+  Option, such as `#` on a UK Mac keyboard, or accents made with two keys. Pasting them still works.
+- In Rider, double Shift is Search Everywhere, so Rider may take it first.
 
 ### The session list
 
@@ -223,6 +249,8 @@ lines in Claude's prompt, for you to read and send.
 
 ![A failed step's log, open at the error](docs/screenshots/pipeline-log.svg)
 
+Once you've opened Pipelines or the anything menu, you get a notification when a stage needs your approval.
+
 coded can't start, cancel or re-run a pipeline.
 
 | Mark | Means |
@@ -332,6 +360,7 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/review.rs` | the list of changes, what you've seen and comments |
 | `src/prs.rs` | pull requests from Azure DevOps |
 | `src/app/prs.rs`, `src/ui/prs.rs` | keys and drawing for pull requests |
+| `src/app/any.rs`, `src/ui/any.rs` | the anything menu |
 | `src/pipes.rs` | pipelines, runs and approvals from Azure DevOps |
 | `src/app/pipes.rs`, `src/ui/pipes.rs` | keys and drawing for pipelines |
 | `src/repo.rs` | git queries |

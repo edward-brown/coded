@@ -6,7 +6,7 @@ use crate::pipes::{Change, Inside, Mark, Stage, State};
 /// Rows of facts above the stages.
 pub const STAGES_FROM: usize = 4;
 
-fn mark(s: State, frame: usize) -> (&'static str, Color) {
+pub fn mark(s: State, frame: usize) -> (&'static str, Color) {
     match s {
         State::Waiting => ("?", AMBER),
         State::Running => (SPINNER[frame % SPINNER.len()], BLUE),
