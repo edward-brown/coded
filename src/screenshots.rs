@@ -3,12 +3,13 @@
 //! `cargo test` fails when they no longer match the app. To redraw them:
 //!
 //!     UPDATE_SCREENSHOTS=1 cargo test screenshots
-use crate::app::App;
+use crate::app::{App, Dialog, Msg};
 use crate::naming::Kind;
 use crate::repo;
 use crate::sessions::{Live, Session, Status};
 use crate::term::Term;
 use crate::ui;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::{Backend, TestBackend};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
@@ -91,7 +92,7 @@ fn demo(name: &str) -> Demo {
         session("e", "214 - Gift cards - Research", Some(Kind::Research), &gift, 1500),
     ];
     for (id, status) in [("a", Status::YourTurn), ("b", Status::Working)] {
-        app.live.insert(id.into(), Live { pid: 0, status, background: false, cwd: root.clone() });
+        app.live.insert(id.into(), Live { pid: 0, status, background: false, waiting: false, cwd: root.clone() });
     }
     app.live_known = true;
     app.selected = Some("a".into());
@@ -106,7 +107,7 @@ fn check(name: &str, app: &mut App) {
     for _ in 0..2 {
         terminal.draw(|f| ui::draw(app, f, true)).unwrap();
     }
-    let cursor = (app.file.is_none()).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let cursor = ((app.file.is_none() && !app.reviewing) || app.dialog.is_some()).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
     let path = Path::new(OUT).join(format!("{name}.svg"));
     if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
@@ -256,6 +257,57 @@ fn screenshots_code() {
     let path = d.app.worktree().join("src/Orders/CheckoutService.cs");
     d.app.open_file_now(path);
     check("code", &mut d.app);
+}
+
+fn press(app: &mut App, keys: &[KeyCode]) {
+    for k in keys {
+        app.handle(Msg::Input(Event::Key(KeyEvent::new(*k, KeyModifiers::NONE))));
+    }
+}
+
+#[test]
+fn screenshots_review() {
+    let mut d = demo("review");
+    // Drawn once first, as keys need to know the size of the pane.
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    d.app.review_now();
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
+    // The plan is first, so mark it seen, then comment on the second change in the next file.
+    press(&mut d.app, &[KeyCode::Char(' '), KeyCode::Char('n'), KeyCode::Char('n'), KeyCode::Char('n')]);
+    press(&mut d.app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
+    press(&mut d.app, &"What if the card belongs to someone else? Add a test for it.".chars().map(KeyCode::Char).collect::<Vec<_>>());
+    press(&mut d.app, &[KeyCode::Enter, KeyCode::Char('n')]);
+    check("review", &mut d.app);
+}
+
+#[test]
+fn screenshots_changes_in_file() {
+    let mut d = demo("changes");
+    let path = d.app.worktree().join("src/Orders/CheckoutService.cs");
+    d.app.open_file_now(path);
+    press(&mut d.app, &[KeyCode::Char('d')]);
+    check("changes", &mut d.app);
+}
+
+#[test]
+fn screenshots_new_session() {
+    let mut d = demo("new");
+    let mut press = |code, modifiers| d.app.handle(Msg::Input(Event::Key(KeyEvent::new(code, modifiers))));
+    press(KeyCode::Char('g'), KeyModifiers::CONTROL);
+    for key in [KeyCode::Char('n'), KeyCode::Right].into_iter().chain("214".chars().map(KeyCode::Char)) {
+        press(key, KeyModifiers::NONE);
+    }
+    check("new-session", &mut d.app);
+}
+
+#[test]
+fn screenshots_comment() {
+    let mut d = demo("comment");
+    let path = d.app.worktree().join("src/Orders/CheckoutService.cs");
+    d.app.open_file_now(path);
+    d.app.file.as_mut().unwrap().marked = Some((8, 9));
+    d.app.dialog = Some(Dialog::Comment("What if the card belongs to someone else? Add a test for it.".into()));
+    check("comment", &mut d.app);
 }
 
 const CHAT: &str = "\

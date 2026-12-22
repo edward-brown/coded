@@ -111,6 +111,35 @@ fn parse_hunks(diff: &str) -> HashSet<usize> {
     lines
 }
 
+/// Lines containing `text`, as "path:line" and the line itself. Capitals only matter if you type some.
+pub fn search(dir: &Path, text: &str, limit: usize) -> Vec<(String, String)> {
+    use std::io::{BufRead, BufReader};
+    let mut cmd = Command::new("git");
+    cmd.arg("--no-optional-locks").arg("-C").arg(dir);
+    cmd.args(["grep", "--untracked", "-I", "-n", "-z", "--no-color", "--fixed-strings"]);
+    if !text.chars().any(char::is_uppercase) {
+        cmd.arg("--ignore-case");
+    }
+    cmd.args(["-e", text]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let Ok(mut child) = cmd.spawn() else { return vec![] };
+    let mut found = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line);
+            let mut parts = line.splitn(3, '\0');
+            if let (Some(path), Some(n), Some(text)) = (parts.next(), parts.next(), parts.next()) {
+                found.push((format!("{path}:{n}"), text.trim().chars().take(300).collect()));
+            }
+            if found.len() >= limit {
+                break;
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    found
+}
+
 /// Every file git doesn't ignore, for "find file".
 pub fn all_files(dir: &Path) -> Vec<String> {
     let out = git(dir, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).unwrap_or_default();

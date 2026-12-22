@@ -1,19 +1,24 @@
+mod alerts;
 mod app;
+mod diff;
 mod files;
 mod markdown;
 mod naming;
+mod paths;
 mod repo;
+mod review;
 #[cfg(test)]
 mod screenshots;
 mod sessions;
 mod term;
+mod tidy;
 mod ui;
 mod viewer;
 
 use anyhow::{Result, bail};
 use app::{App, Msg};
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, KeyboardEnhancementFlags,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::{execute, terminal};
@@ -25,11 +30,12 @@ use std::time::{Duration, Instant};
 const HELP: &str = "\
 coded: your Claude Code sessions, their worktree files and a file viewer in one window
 
-Usage: coded [folder] [-- claude options]
+Usage: coded [options] [folder] [-- claude options]
 
   folder            Any folder in a git repository. Defaults to the current one.
   -- claude options Passed to every claude that coded starts, e.g. -- --model opus
 
+  --no-alerts       Don't show a notification when a session needs you
   -h, --help        Show this help
   -V, --version     Show the version
 
@@ -42,11 +48,12 @@ fn main() -> Result<()> {
         let e = args.split_off(i);
         e[1..].to_vec()
     });
-    let mut folder = None;
+    let (mut folder, mut alerts) = (None, true);
     for a in args {
         match a.as_str() {
             "-h" | "--help" => return Ok(println!("{HELP}")),
             "-V" | "--version" => return Ok(println!("coded {}", env!("CARGO_PKG_VERSION"))),
+            "--no-alerts" => alerts = false,
             a if a.starts_with('-') => bail!("unknown option {a}. See coded --help."),
             _ => folder = Some(PathBuf::from(a)),
         }
@@ -57,15 +64,15 @@ fn main() -> Result<()> {
         Ok(_) => bail!("no worktrees found for {}", folder.display()),
         Err(e) => bail!("{} isn't in a git repository coded can read ({e})", folder.display()),
     };
-    run(worktrees, extra.unwrap_or_default())
+    run(worktrees, extra.unwrap_or_default(), alerts)
 }
 
 fn restore() {
-    let _ = execute!(stdout(), PopKeyboardEnhancementFlags, DisableBracketedPaste, DisableMouseCapture);
+    let _ = execute!(stdout(), PopKeyboardEnhancementFlags, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture);
     ratatui::restore();
 }
 
-fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>) -> Result<()> {
+fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>, alerts: bool) -> Result<()> {
     // A panic in a background thread mustn't scribble over the screen.
     let main_thread = std::thread::current().id();
     let hook = std::panic::take_hook();
@@ -79,16 +86,24 @@ fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>) -> Result<()> {
     if terminal::supports_keyboard_enhancement().unwrap_or(false) {
         execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
     }
-    execute!(stdout(), EnableBracketedPaste, EnableMouseCapture)?;
-    let result = main_loop(&mut terminal, worktrees, extra);
+    execute!(stdout(), EnableBracketedPaste, EnableFocusChange, EnableMouseCapture)?;
+    let result = main_loop(&mut terminal, worktrees, extra, alerts);
     restore();
     result
 }
 
-fn main_loop(terminal: &mut ratatui::DefaultTerminal, worktrees: Vec<repo::Worktree>, extra: Vec<String>) -> Result<()> {
+fn main_loop(
+    terminal: &mut ratatui::DefaultTerminal,
+    worktrees: Vec<repo::Worktree>,
+    extra: Vec<String>,
+    alerts: bool,
+) -> Result<()> {
     const FRAME: Duration = Duration::from_millis(16);
     const TICK: Duration = Duration::from_secs(1);
     let (mut app, rx) = App::new(worktrees, extra);
+    app.alerts = alerts;
+    app.load_layout();
+    app.load_seen();
     let tx = app.sender();
     std::thread::spawn(move || {
         while let Ok(e) = event::read() {

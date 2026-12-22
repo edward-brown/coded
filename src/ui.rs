@@ -1,9 +1,12 @@
 //! Drawing. Nothing here changes what the app does, apart from noting where things are.
-use crate::app::{App, Areas, Dialog, FileView, Focus, PickKind};
+use crate::app::{App, Areas, Button, DIFF_GUTTER, Dialog, Field, FileView, Focus, Mode, PickKind, Place, Side};
+use crate::diff::{self, DiffLine, Item, Scope};
 use crate::naming::Kind;
 use crate::repo::Change;
+use crate::review::{At, Row};
 use crate::sessions::Session;
 use crate::sessions::Status;
+use crate::tidy::State;
 use crate::viewer::TEXT;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -24,9 +27,13 @@ const LINE: Color = rgb(0x343944);
 const DIM: Color = rgb(0xa3a9b5);
 const FAINT: Color = rgb(0x8f96a3);
 const WHITE: Color = rgb(0xffffff);
+const SOFT: Color = rgb(0xb9bec9);
 const TEAL: Color = rgb(0x7fd1c1);
 const GREEN: Color = rgb(0x8fd19e);
 const BLUE: Color = rgb(0x8ab8ff);
+const RED: Color = rgb(0xff9d94);
+const ADDED: Color = rgb(0x1d3226);
+const REMOVED: Color = rgb(0x3a2325);
 const AMBER: Color = rgb(0xf2b866);
 
 // Kept apart from the status colours: amber is "your turn" and blue is "working".
@@ -37,10 +44,16 @@ const IMPLEMENT: Color = rgb(0xff9fb2);
 fn name_colour(s: &Session) -> Color {
     match s.kind {
         _ if s.archived => FAINT,
-        Some(Kind::Research) => RESEARCH,
-        Some(Kind::Plan) => PLAN,
-        Some(Kind::Implement) => IMPLEMENT,
+        Some(k) => kind_colour(k),
         None => TEXT,
+    }
+}
+
+fn kind_colour(k: Kind) -> Color {
+    match k {
+        Kind::Research => RESEARCH,
+        Kind::Plan => PLAN,
+        Kind::Implement => IMPLEMENT,
     }
 }
 
@@ -117,33 +130,52 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
         put(buf, all, 0, 0, "Make this window bigger to use coded.", fg(TEXT));
         return;
     }
-    let left_w = (all.width * 30 / 100).clamp(28, 56);
+    let left_w = match app.side_width {
+        _ if app.hide_side => 0,
+        Some(w) => w.clamp(24, all.width.saturating_sub(40).max(24)),
+        None => (all.width * 30 / 100).clamp(28, 56),
+    };
     let body = Rect { y: all.y + 2, height: all.height - 3, ..all };
     let left = Rect { width: left_w, ..body };
-    let right = Rect { x: left_w + 1, width: all.width - left_w - 1, ..body };
+    let gap = if app.hide_side { 0 } else { 1 };
+    let right = Rect { x: left_w + gap, width: all.width - left_w - gap, ..body };
 
     header(app, buf, Rect { height: 1, ..all });
     for x in all.x..all.right() {
         buf[(x, all.y + 1)].set_symbol("─").set_fg(LINE);
     }
-    for y in body.y..body.bottom() {
-        buf[(left_w, y)].set_symbol("│").set_fg(LINE);
+    let divider = Rect { x: left_w, width: gap, ..body };
+    if !app.hide_side {
+        for y in body.y..body.bottom() {
+            buf[(left_w, y)].set_symbol("│").set_fg(LINE);
+        }
+        buf[(left_w, all.y + 1)].set_symbol("┬");
     }
-    buf[(left_w, all.y + 1)].set_symbol("┬");
 
     // Sessions take what they need, up to a third of the height.
-    let rows = (app.sessions.len() as u16).clamp(1, (body.height / 3).max(3));
+    let rows = match app.list_height {
+        Some(h) => h.clamp(1, body.height.saturating_sub(6).max(1)),
+        None => (app.sessions.len() as u16).clamp(1, (body.height / 3).max(3)),
+    };
     let sessions = Rect { y: left.y + 1, height: rows, ..left };
     let files = Rect { y: sessions.bottom() + 2, height: body.bottom().saturating_sub(sessions.bottom() + 2), ..left };
     let main = Rect { y: right.y + 2, height: right.height - 2, x: right.x + 1, width: right.width - 1 };
-    app.areas = Areas { sessions, files, main };
+    let split = Rect { y: files.y - 1, height: 1, ..files };
+    app.buttons.clear();
+    app.areas = Areas { sessions, files, main, divider, split };
     for t in app.terms.values_mut() {
         t.resize(main.height, main.width);
     }
 
-    draw_sessions(app, buf, Rect { height: rows + 1, ..left });
-    fill(buf, Rect { y: files.y - 1, height: files.height + 1, ..files }, PANEL);
-    draw_files(app, buf, files);
+    if !app.hide_side {
+        draw_sessions(app, buf, Rect { height: rows + 1, ..left });
+        fill(buf, Rect { y: files.y - 1, height: files.height + 1, ..files }, PANEL);
+        draw_side_tabs(app, buf, inset(split, 1));
+        match app.side {
+            Side::Files => draw_files(app, buf, files),
+            Side::Changes => draw_change_list(app, buf, files),
+        }
+    }
     for x in right.x..right.right() {
         buf[(x, right.y + 1)].set_symbol("─").set_fg(LINE);
     }
@@ -151,11 +183,19 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     let mut cursor = if app.file.is_some() {
         draw_file(app, buf, title, main);
         None
+    } else if app.reviewing {
+        draw_review(app, buf, title, main);
+        None
     } else {
         draw_chat(app, buf, title, main)
     };
     if app.focus == Focus::Files {
         cursor = None;
+    }
+    let text = |y| (main.x..main.right()).map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' ')).collect();
+    app.main_text = (main.y..main.bottom()).map(text).collect();
+    if app.file.is_some() {
+        highlight(app, buf, main);
     }
     footer(app, buf, Rect { y: all.bottom() - 1, height: 1, ..all });
     if app.dialog.is_some() {
@@ -169,6 +209,30 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     }
     if let Some(c) = cursor {
         frame.set_cursor_position(c);
+    }
+}
+
+/// Shows the selected lines, and the text being searched for.
+fn highlight(app: &App, buf: &mut Buffer, area: Rect) {
+    let Some(f) = &app.file else { return };
+    if let Some((from, to)) = f.selection() {
+        for (y, _) in f.drawn.iter().enumerate().filter(|(_, l)| (from..=to).contains(l)) {
+            buf.set_style(Rect { y: area.y + y as u16, height: 1, ..area }, Style::new().bg(SELECTED));
+        }
+    }
+    let any_case = !app.find.chars().any(char::is_uppercase);
+    let same = |a: char, b: char| a == b || (any_case && a.to_lowercase().eq(b.to_lowercase()));
+    let find: Vec<char> = app.find.chars().collect();
+    if find.is_empty() {
+        return;
+    }
+    for (y, row) in app.main_text.iter().enumerate() {
+        for x in 0..(row.len() + 1).saturating_sub(find.len()) {
+            if row[x..].iter().zip(&find).all(|(a, b)| same(*a, *b)) {
+                let hit = Rect { x: area.x + x as u16, y: area.y + y as u16, width: find.len() as u16, height: 1 };
+                buf.set_style(hit, Style::new().bg(AMBER).fg(BG));
+            }
+        }
     }
 }
 
@@ -241,10 +305,227 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
     }
 }
 
+/// A row of choices at the right, with the current one lit.
+fn segments(buf: &mut Buffer, area: Rect, items: &[(&str, bool, Button)], buttons: &mut Vec<(Rect, Button)>) {
+    let total: u16 = items.iter().map(|(t, ..)| width(t) + 2).sum();
+    let mut x = area.width.saturating_sub(total);
+    for (text, on, button) in items.iter().filter(|_| items.len() > 1) {
+        let style = if *on { fg(WHITE).bg(SELECTED).add_modifier(Modifier::BOLD) } else { fg(DIM) };
+        let from = x;
+        x = put(buf, area, x, 0, &format!(" {text} "), style);
+        buttons.push((Rect { x: area.x + from, y: area.y, width: x - from, height: 1 }, *button));
+    }
+}
+
+fn draw_side_tabs(app: &mut App, buf: &mut Buffer, area: Rect) {
+    let focused = app.focus == Focus::Files;
+    let count = match app.reviews.get(&app.worktree()).filter(|r| r.loaded) {
+        Some(r) => r.files.len(),
+        None => app.tree().changed().len(),
+    };
+    let changes = if count > 0 { format!("Changes {count}") } else { "Changes".into() };
+    let mut x = 0;
+    for (text, side) in [("Files", Side::Files), (changes.as_str(), Side::Changes)] {
+        let on = app.side == side;
+        let style = if on { fg(WHITE).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { fg(DIM) };
+        let style = if on && focused { style.fg(TEAL) } else { style };
+        let from = x;
+        x = put(buf, area, x, 0, text, style);
+        app.buttons.push((Rect { x: area.x + from, y: area.y, width: x - from, height: 1 }, Button::Side(side)));
+        x += 3;
+    }
+    if app.side == Side::Changes
+        && let Some(r) = app.reviews.get(&app.worktree())
+    {
+        let seen = r.files.iter().filter(|f| app.seen.contains(&f.id)).count();
+        if seen > 0 {
+            put_right(buf, area, 0, &format!("{seen} of {} seen", r.files.len()), fg(DIM));
+        }
+    }
+}
+
+/// The changed files, under the folder each one is in.
+fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
+    let (reviewing, seen) = (app.reviewing && app.file.is_none(), app.seen.clone());
+    let r = app.review();
+    let current = r.file().filter(|_| reviewing);
+    let mut rows: Vec<Result<usize, String>> = Vec::new();
+    let mut folder = None;
+    for (i, f) in r.files.iter().enumerate() {
+        if folder != Some(f.path.parent()) {
+            folder = Some(f.path.parent());
+            let name = f.path.parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty());
+            rows.push(Err(name.unwrap_or_else(|| "Top folder".into())));
+        }
+        rows.push(Ok(i));
+    }
+    if rows.is_empty() {
+        let text = if r.loaded { "Nothing has changed." } else { "Comparing" };
+        put(buf, inset(area, 1), 0, 0, text, fg(FAINT));
+    }
+    let files: Vec<_> = r.files.iter().map(|f| (f.path.clone(), f.what, f.added, f.removed, seen.contains(&f.id))).collect();
+    let height = area.height as usize;
+    // Follow the file being read.
+    let at = current.and_then(|c| rows.iter().position(|r| *r == Ok(c)));
+    let mut scroll = app.list_scroll.min(rows.len().saturating_sub(height));
+    if let Some(at) = at {
+        scroll = scroll.min(at.saturating_sub(1)).max((at + 1).saturating_sub(height));
+    }
+    app.list_scroll = scroll;
+    app.change_list = rows.iter().skip(scroll).take(height).map(|r| r.as_ref().ok().copied()).collect();
+    for (y, row) in rows.iter().skip(scroll).take(height).enumerate() {
+        let line = Rect { y: area.y + y as u16, height: 1, ..area };
+        let i = match row {
+            Err(folder) => {
+                let line = inset(line, 1);
+                put(buf, line, 0, 0, &fit_left(folder, line.width), fg(FAINT));
+                continue;
+            }
+            Ok(i) => *i,
+        };
+        if current == Some(i) {
+            fill(buf, line, SELECTED);
+        }
+        let line = inset(line, 1);
+        let (path, what, added, removed, seen) = &files[i];
+        if *seen {
+            put(buf, line, 0, 0, "✓", fg(GREEN));
+        }
+        let (plus, minus) = (format!("+{added}"), if *removed > 0 { format!(" -{removed}") } else { String::new() });
+        let colour = match what {
+            diff::What::New => GREEN,
+            diff::What::Edited => BLUE,
+            diff::What::Deleted => RED,
+        };
+        let counts = width(&plus) + width(&minus);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        put(buf, line, 2, 0, &fit(&name, line.width.saturating_sub(counts + 3)), fg(if *seen { DIM } else { colour }));
+        let x = put(buf, line, line.width.saturating_sub(counts), 0, &plus, fg(GREEN));
+        put(buf, line, x, 0, &minus, fg(RED));
+    }
+}
+
+/// One row of a comparison: both line numbers, the sign and the text.
+fn draw_diff_row(buf: &mut Buffer, line: Rect, l: &DiffLine, row: &Row, lit: bool) {
+    let (sign, colour, bg) = match l.kind {
+        diff::Kind::Same => ("", TEXT, None),
+        diff::Kind::Added => ("+", GREEN, Some(ADDED)),
+        diff::Kind::Removed => ("-", RED, Some(REMOVED)),
+    };
+    if let Some(bg) = if lit { Some(SELECTED) } else { bg } {
+        buf.set_style(line, Style::new().bg(bg));
+    }
+    if row.first {
+        let number = |n: Option<usize>| n.map_or(String::new(), |n| n.to_string());
+        put(buf, line, 0, 0, &format!("{:>5} {:>5}", number(l.old), number(l.new)), fg(FAINT));
+        put(buf, line, DIFF_GUTTER - 2, 0, sign, fg(colour));
+    }
+    let mut x = DIFF_GUTTER;
+    for (colour, text) in &row.text {
+        x = put(buf, line, x, 0, text, fg(*colour));
+    }
+}
+
+/// The open file with its changes in place.
+fn draw_changes(f: &mut FileView, buf: &mut Buffer, area: Rect) {
+    f.lay_out_changes(area.width.saturating_sub(DIFF_GUTTER));
+    let mut drawn = Vec::new();
+    if let Some(d) = f.diff() {
+        for (y, row) in f.diff_rows().iter().enumerate().skip(f.scroll).take(area.height as usize) {
+            let line = Rect { y: area.y + (y - f.scroll) as u16, height: 1, ..area };
+            if let At::Item(_, i) = row.at
+                && let Item::Line(l) = &d.items[i]
+            {
+                draw_diff_row(buf, line, l, row, false);
+            }
+            drawn.push(f.diff_line(y));
+        }
+    }
+    (f.drawn, f.links) = (drawn, vec![]);
+}
+
+fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
+    let seen = app.seen.clone();
+    let focused = app.focus == Focus::Main;
+    let r = app.review();
+    r.lay_out(area.width.saturating_sub(DIFF_GUTTER) as usize, &seen);
+    let x = put(buf, title, 0, 0, "Changes", fg(WHITE).add_modifier(Modifier::BOLD));
+    let (added, removed) = r.files.iter().fold((0, 0), |(a, d), f| (a + f.added, d + f.removed));
+    let files = if r.files.len() == 1 { "1 file".into() } else { format!("{} files", r.files.len()) };
+    if r.loaded && !r.files.is_empty() {
+        let x = put(buf, title, x + 2, 0, &files, fg(DIM));
+        let x = put(buf, title, x + 2, 0, &format!("+{added}"), fg(GREEN));
+        if removed > 0 {
+            put(buf, title, x + 1, 0, &format!("-{removed}"), fg(RED));
+        }
+    }
+    if r.files.is_empty() {
+        let text = match (r.loaded, r.scope) {
+            (false, _) => "Comparing",
+            (_, Scope::Branch) => "This worktree has no changes.",
+            (_, Scope::Uncommitted) => "Everything is committed.",
+        };
+        put(buf, area, 1, 1, text, fg(DIM));
+    }
+    let picked = r.selection();
+    for (y, row) in r.rows().iter().enumerate().skip(r.scroll).take(area.height as usize) {
+        let line = Rect { y: area.y + (y - r.scroll) as u16, height: 1, ..area };
+        let lit = picked.contains(&y) && (focused || r.anchor.is_some());
+        let faint = |buf: &mut Buffer, text: &str| {
+            if lit {
+                fill(buf, line, SELECTED);
+            }
+            put(buf, line, DIFF_GUTTER, 0, text, fg(FAINT));
+        };
+        match row.at {
+            At::Space => {}
+            At::Head(f) => {
+                let file = &r.files[f];
+                fill(buf, line, if lit { SELECTED } else { BAR });
+                let line = inset(line, 1);
+                put(buf, line, 0, 0, if r.is_folded(file, &seen) { "▸" } else { "▾" }, fg(FAINT));
+                let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+                let folder = file.path.parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty());
+                let folder = folder.map(|p| p + "/").unwrap_or_default();
+                let x = put(buf, line, 2, 0, &fit_left(&folder, line.width.saturating_sub(width(&name) + 34)), fg(DIM));
+                let x = put(buf, line, x, 0, &name, fg(WHITE).add_modifier(Modifier::BOLD));
+                let what = match file.what {
+                    diff::What::New => "new",
+                    diff::What::Edited => "",
+                    diff::What::Deleted => "deleted",
+                };
+                let x = put(buf, line, x + 2, 0, &format!("+{}", file.added), fg(GREEN));
+                let x = if file.removed > 0 { put(buf, line, x + 1, 0, &format!("-{}", file.removed), fg(RED)) } else { x };
+                put(buf, line, x + 2, 0, what, fg(if file.what == diff::What::New { GREEN } else { RED }));
+                if seen.contains(&file.id) {
+                    put_right(buf, line, 0, "✓ seen", fg(GREEN));
+                }
+            }
+            At::Message(f) => faint(buf, r.files[f].message.as_deref().unwrap_or("")),
+            At::Item(f, i) => match &r.files[f].items[i] {
+                Item::Skipped(1) => faint(buf, "1 unchanged line"),
+                Item::Skipped(n) => faint(buf, &format!("{n} unchanged lines")),
+                Item::Line(l) => draw_diff_row(buf, line, l, row, lit),
+            },
+            At::Note(_, n) => {
+                if lit {
+                    fill(buf, line, SELECTED);
+                }
+                let x = put(buf, line, DIFF_GUTTER - 2, 0, "┃ ", fg(AMBER));
+                let tail = if lit { "x deletes" } else { "not sent" };
+                put(buf, line, x, 0, &fit(&r.notes[n].text, line.width.saturating_sub(x + width(tail) + 3)), fg(WHITE));
+                put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(AMBER));
+            }
+        }
+    }
+    let scope = r.scope;
+    let scopes = [("All on branch", Scope::Branch), ("Not committed", Scope::Uncommitted)];
+    segments(buf, title, &scopes.map(|(t, s)| (t, s == scope, Button::Scope(s))), &mut app.buttons);
+}
+
 fn draw_files(app: &mut App, buf: &mut Buffer, area: Rect) {
     let focused = app.focus == Focus::Files;
     let open = app.file.as_ref().map(|f| f.path.clone());
-    put(buf, Rect { y: area.y - 1, ..inset(area, 1) }, 0, 0, "Files", fg(if focused { WHITE } else { DIM }));
     let t = app.tree();
     let height = area.height as usize;
     if t.selected < t.scroll {
@@ -274,7 +555,7 @@ fn draw_files(app: &mut App, buf: &mut Buffer, area: Rect) {
 }
 
 fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
-    let source = app.show_source;
+    let mode = app.mode();
     let Some(f) = &mut app.file else { return };
     let rel = f.path.strip_prefix(&f.worktree).unwrap_or(&f.path);
     let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -282,16 +563,30 @@ fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     if !folder.is_empty() {
         folder.push('/');
     }
-    let x = put(buf, title, 0, 0, &fit_left(&folder, title.width.saturating_sub(width(&name) + 24)), fg(DIM));
-    put(buf, title, x, 0, &name, fg(WHITE).add_modifier(Modifier::BOLD));
+    let x = put(buf, title, 0, 0, &fit_left(&folder, title.width.saturating_sub(width(&name) + 40)), fg(DIM));
+    let x = put(buf, title, x, 0, &name, fg(WHITE).add_modifier(Modifier::BOLD));
+    let mut modes = vec![];
     if f.has_preview() {
-        let hint = if source { "Source. p previews" } else { "Preview. p shows source" };
-        put_right(buf, title, 0, hint, fg(FAINT));
-        if !source {
-            return draw_preview(f, buf, area);
-        }
+        modes.push(("Preview", Mode::Preview));
     }
-    let previewable = f.has_preview();
+    if f.diff().is_some() {
+        modes.push((if f.has_preview() { "Source" } else { "File" }, Mode::Source));
+        modes.push(("Changes", Mode::Changes));
+    } else if f.has_preview() {
+        modes.push(("Source", Mode::Source));
+    }
+    let modes: Vec<_> = modes.into_iter().map(|(t, m)| (t, m == mode, Button::Mode(m))).collect();
+    segments(buf, title, &modes, &mut app.buttons);
+    let count = f.diff().map(|d| (d.added, d.removed));
+    if let Some((added, removed)) = count {
+        let x = put(buf, title, x + 2, 0, &format!("+{added}"), fg(GREEN));
+        put(buf, title, x + 1, 0, &if removed > 0 { format!("-{removed}") } else { String::new() }, fg(RED));
+    }
+    match mode {
+        Mode::Preview => return draw_preview(f, buf, area),
+        Mode::Changes => return draw_changes(f, buf, area),
+        Mode::Source => {}
+    }
     let Some(doc) = &f.doc else { return };
     if let Some(m) = &doc.message {
         put(buf, area, 1, 1, m, fg(DIM));
@@ -301,13 +596,7 @@ fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
         put(buf, area, 1, 1, "This file is empty.", fg(DIM));
         return;
     }
-    if !previewable {
-        let lines = match doc.lines.len() {
-            1 => "1 line".into(),
-            n => format!("{n} lines"),
-        };
-        put_right(buf, title, 0, &lines, fg(FAINT));
-    }
+    let mut drawn = Vec::new();
     let gutter = doc.lines.len().to_string().len().max(3) as u16;
     let start = gutter + 3;
     let mut y = 0;
@@ -315,13 +604,14 @@ fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
         if y >= area.height {
             break;
         }
+        drawn.push(i + 1);
         put(buf, area, 0, y, &format!("{:>w$}", i + 1, w = gutter as usize), fg(FAINT));
         let marked = doc.marks.has(i + 1);
         if marked {
             put(buf, area, gutter + 1, y, "▎", fg(GREEN));
         }
         let mut x = start;
-        for (colour, text) in line {
+        'line: for (colour, text) in line {
             for c in text.chars() {
                 let w = c.width().unwrap_or(0) as u16;
                 if w == 0 {
@@ -331,8 +621,9 @@ fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
                     y += 1;
                     x = start;
                     if y >= area.height {
-                        return;
+                        break 'line;
                     }
+                    drawn.push(i + 1);
                     if marked {
                         put(buf, area, gutter + 1, y, "▎", fg(GREEN));
                     }
@@ -343,6 +634,7 @@ fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
         }
         y += 1;
     }
+    (f.drawn, f.links) = (drawn, vec![]);
 }
 
 fn draw_preview(f: &mut FileView, buf: &mut Buffer, area: Rect) {
@@ -352,8 +644,11 @@ fn draw_preview(f: &mut FileView, buf: &mut Buffer, area: Rect) {
     if f.rows().is_empty() {
         put(buf, area, 1, 1, "This file is empty.", fg(DIM));
     }
+    let (mut drawn, mut links) = (vec![], vec![]);
     for (y, row) in f.rows().iter().skip(f.scroll).take(area.height as usize).enumerate() {
         let y = y as u16;
+        drawn.push(row.line);
+        links.extend(row.links.iter().map(|(c, to)| (y, c.start as u16 + 2..c.end as u16 + 2, to.clone())));
         if row.changed {
             put(buf, area, 0, y, "▎", fg(GREEN));
         }
@@ -366,6 +661,7 @@ fn draw_preview(f: &mut FileView, buf: &mut Buffer, area: Rect) {
             buf.set_style(Rect { x: text.x + from, y: text.y + y, width: text.width - from, height: 1 }, Style::new().bg(bg));
         }
     }
+    (f.drawn, f.links) = (drawn, links);
 }
 
 fn draw_chat(app: &App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Position> {
@@ -406,37 +702,104 @@ fn draw_chat(app: &App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Pos
     None
 }
 
-fn footer(app: &App, buf: &mut Buffer, area: Rect) {
-    fill(buf, area, BAR);
-    let area = inset(area, 1);
+/// Every key after Ctrl-G, most useful first.
+fn keys(app: &App) -> Vec<(String, &'static str)> {
     let n = app.sessions.len().clamp(1, 9);
     let numbers = if n == 1 { "1".into() } else { format!("1-{n}") };
-    let lead = if app.prefix { "Now press" } else { "Ctrl-G then" };
-    let mut x = put(buf, area, 0, 0, lead, fg(if app.prefix { AMBER } else { TEXT })) + 2;
-    let mouse = if app.mouse { "select text" } else { "mouse back on" };
-    for (key, what) in [
+    [
         (numbers.as_str(), "switch"),
+        ("n", "new session"),
         ("c", "chat"),
         ("e", "files"),
+        ("d", "changes"),
         ("/", "find file"),
-        ("n", "new session"),
+        ("f", "find text"),
+        ("b", if app.hide_side { "show side" } else { "hide side" }),
         ("s", "all sessions"),
         ("w", "worktree"),
+        ("t", "tidy worktrees"),
         ("a", if app.show_archived { "hide archived" } else { "show archived" }),
-        ("m", mouse),
+        ("p", "Markdown source"),
+        ("m", if app.mouse { "select text" } else { "mouse back on" }),
         ("q", "quit"),
-    ] {
-        if x + width(key) + 1 + width(what) > area.width {
+    ]
+    .map(|(k, w)| (k.to_string(), w))
+    .to_vec()
+}
+
+/// Keys for the file or the review on screen, which need no Ctrl-G.
+fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
+    let keys: Vec<(&str, String)> = if let Some(f) = &app.file {
+        let mut keys = Vec::new();
+        if f.marked.is_some() {
+            keys.extend([("Enter", "comment on these lines".to_string()), ("Esc", "clear".into())]);
+        }
+        if f.diff().is_some() {
+            keys.push(("d", if app.mode() == Mode::Changes { "without changes" } else { "with changes" }.into()));
+        }
+        if app.mode() == Mode::Changes && app.find.is_empty() {
+            keys.push(("n N", "next, previous change".into()));
+        } else if !app.find.is_empty() {
+            keys.push(("n N", "next, previous match".into()));
+        }
+        keys.extend([("] [", "changed files".into()), ("f", "find".into()), ("v", "select".into())]);
+        if f.marked.is_none() {
+            keys.push(("Esc", if app.reviewing { "back to changes" } else { "back to chat" }.into()));
+        }
+        keys
+    } else {
+        let notes = app.reviews.get(&app.worktree()).map_or(0, |r| r.notes.len());
+        let mut keys = vec![("n N", "next, previous change".to_string()), ("] [", "file".into()), ("Space", "seen".into()), ("Enter", "comment".into())];
+        if notes > 0 {
+            keys.push(("S", format!("put {notes} comment{} in the chat", if notes == 1 { "" } else { "s" })));
+        }
+        keys.extend([("o", "open file".into()), ("Esc", "back to chat".into())]);
+        keys
+    };
+    let more = "Ctrl-G more";
+    let mut x = 0;
+    for (key, what) in &keys {
+        if x + width(key) + 1 + width(what) + 2 + width(more) > area.width {
             break;
         }
         x = put(buf, area, x, 0, key, fg(WHITE).add_modifier(Modifier::BOLD)) + 1;
-        x = put(buf, area, x, 0, what, fg(rgb(0xb9bec9))) + 2;
+        x = put(buf, area, x, 0, what, fg(SOFT)) + 2;
     }
+    put_right(buf, area, 0, more, fg(DIM));
+}
+
+fn footer(app: &App, buf: &mut Buffer, area: Rect) {
+    fill(buf, area, BAR);
+    let area = inset(area, 1);
+    if let Some((text, _)) = app.toast.as_ref().filter(|_| !app.prefix) {
+        put(buf, area, 0, 0, &fit(text, area.width), fg(AMBER));
+        return;
+    }
+    if !app.prefix && app.focus == Focus::Main && (app.file.is_some() || app.reviewing) {
+        return local_keys(app, buf, area);
+    }
+    let lead = if app.prefix { "Now press" } else { "Ctrl-G then" };
+    let mut x = put(buf, area, 0, 0, lead, fg(if app.prefix { AMBER } else { TEXT })) + 2;
+    let more = "? all keys";
+    for (key, what) in keys(app) {
+        if x + width(&key) + 1 + width(what) + 2 + width(more) > area.width {
+            break;
+        }
+        x = put(buf, area, x, 0, &key, fg(WHITE).add_modifier(Modifier::BOLD)) + 1;
+        x = put(buf, area, x, 0, what, fg(SOFT)) + 2;
+    }
+    let x = put(buf, area, x, 0, "?", fg(WHITE).add_modifier(Modifier::BOLD)) + 1;
+    put(buf, area, x, 0, "all keys", fg(SOFT));
 }
 
 fn popup(buf: &mut Buffer, all: Rect, w: u16, h: u16) -> Rect {
-    let (w, h) = (w.min(all.width - 4), h.min(all.height - 4));
-    let r = Rect { x: all.x + (all.width - w) / 2, y: all.y + (all.height - h) / 4, width: w, height: h };
+    let h = h.min(all.height - 4);
+    popup_at(buf, all, w, h, all.y + (all.height - h) / 4)
+}
+
+fn popup_at(buf: &mut Buffer, all: Rect, w: u16, h: u16, y: u16) -> Rect {
+    let w = w.min(all.width - 4);
+    let r = Rect { x: all.x + (all.width - w) / 2, y, width: w, height: h };
     Clear.render(r, buf);
     fill(buf, r, BAR);
     ratatui::widgets::Block::bordered().border_style(fg(rgb(0x5b6270))).render(r, buf);
@@ -461,19 +824,171 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             put(buf, a, 0, 4, "y quit    n stay", fg(TEXT));
             None
         }
-        Dialog::NewSession { name, worktree } => {
-            let a = popup(buf, all, 64, 7);
+        Dialog::Help => {
+            let keys = keys(app);
+            let file = [
+                ("d", "show changes in the open file, or not"),
+                ("n, N", "next and previous change, or match"),
+                ("], [", "next and previous changed file"),
+                ("f", "find in the open file"),
+                ("v, drag", "select lines, then Enter to comment"),
+                ("Backspace", "back to the last file"),
+                ("click", "open a path or link, in files and in the chat"),
+            ];
+            let a = popup(buf, all, 66, (keys.len() + file.len() + 7) as u16);
+            put(buf, a, 0, 0, "After Ctrl-G", bold);
+            let mut y = 1;
+            for (k, what) in &keys {
+                put(buf, a, 0, y, k, bold);
+                put(buf, a, 12, y, what, fg(TEXT));
+                y += 1;
+            }
+            put(buf, a, 0, y + 1, "In a file", bold);
+            y += 2;
+            for (k, what) in file {
+                put(buf, a, 0, y, k, bold);
+                put(buf, a, 12, y, what, fg(TEXT));
+                y += 1;
+            }
+            put(buf, a, 0, y + 1, "Drag the dividers to resize. Any key closes this.", fg(DIM));
+            None
+        }
+        Dialog::New(n) => {
+            let a = popup(buf, all, 74, 10);
             put(buf, a, 0, 0, "New session", bold);
-            let x = put(buf, a, 0, 1, "Name  ", fg(DIM));
-            let x = put(buf, a, x, 1, &fit_left(name, a.width - x - 1), fg(TEXT));
-            put(buf, a, 0, 2, if *worktree { "In    its own new worktree" } else { "In    the main folder" }, fg(DIM));
-            put(buf, a, 0, 4, "Enter start    Tab change folder    Esc cancel", fg(TEXT));
-            Some(Position::new(a.x + x.min(a.width - 1), a.y + 1))
+            let label = |buf: &mut Buffer, y: u16, field: Field, text: &str| {
+                let on = n.field == field;
+                if on {
+                    fill(buf, Rect { y: a.y + y, height: 1, ..a }, SELECTED);
+                }
+                put(buf, a, 1, y, text, if on { fg(WHITE).add_modifier(Modifier::BOLD) } else { fg(DIM) });
+            };
+            const X: u16 = 14;
+            label(buf, 2, Field::Skill, "Skill");
+            let mut x = X;
+            for k in Kind::ALL.into_iter().map(Some).chain([None]) {
+                let (text, colour) = match k {
+                    Some(k) => (k.label(), kind_colour(k)),
+                    None => ("None", TEXT),
+                };
+                let style = if k == n.kind { fg(BG).bg(colour).add_modifier(Modifier::BOLD) } else { fg(DIM) };
+                x = put(buf, a, x, 2, &format!(" {text} "), style) + 1;
+            }
+            label(buf, 3, Field::Ticket, "Ticket");
+            let ticket = put(buf, a, X, 3, &n.ticket, fg(TEXT));
+            label(buf, 4, Field::Description, "Description");
+            let typed = fit_left(&n.description, a.width.saturating_sub(X + 1));
+            let described = put(buf, a, X, 4, &typed, fg(TEXT));
+            if n.description.is_empty() {
+                let hint = if n.about().is_empty() { "optional" } else { n.about() };
+                put(buf, a, X, 4, hint, fg(FAINT));
+            }
+            label(buf, 5, Field::Place, "Where");
+            let place = match &n.places[n.place] {
+                Place::Existing(p) => format!("{}, which has this ticket", p.file_name().unwrap_or_default().to_string_lossy()),
+                Place::NewWorktree => "its own new worktree".into(),
+                Place::Main => "the main folder".into(),
+            };
+            put(buf, a, X, 5, &fit(&place, a.width - X), fg(TEXT));
+            put(buf, a, 0, 7, "Enter start    Up/Down move    Left/Right change    Esc cancel", fg(DIM));
+            match n.field {
+                Field::Ticket => Some(Position::new(a.x + ticket, a.y + 3)),
+                Field::Description => Some(Position::new(a.x + described.min(a.width - 1), a.y + 4)),
+                _ => None,
+            }
+        }
+        Dialog::Comment(text) => {
+            // At the bottom, or the top if the lines are down there, so it doesn't cover them.
+            let (name, lines, last) = match &app.file {
+                Some(f) => {
+                    let (from, to) = f.selection()?;
+                    let lines = if from == to { format!("line {from}") } else { format!("lines {from}-{to}") };
+                    (f.path.clone(), lines, f.drawn.iter().rposition(|l| *l == to).unwrap_or(0))
+                }
+                None => {
+                    let r = app.reviews.get(&app.worktree())?;
+                    let d = r.draft()?;
+                    (d.path.clone(), d.lines(), r.selection().end().saturating_sub(r.scroll))
+                }
+            };
+            let name = name.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let low = last as u16 + 14 > all.height;
+            let y = if low { all.y + 2 } else { all.bottom() - 10 };
+            let a = popup_at(buf, all, 84, 8, y);
+            put(buf, a, 0, 0, &fit(&format!("Comment on {name} {lines}"), a.width), bold);
+            let chars: Vec<char> = text.chars().collect();
+            let rows: Vec<String> = chars.chunks(a.width as usize - 1).map(|c| c.iter().collect()).collect();
+            let skip = rows.len().saturating_sub(3);
+            for (y, r) in rows.iter().skip(skip).enumerate() {
+                put(buf, a, 0, 2 + y as u16, r, fg(TEXT));
+            }
+            let enter = if app.file.is_some() { "Enter puts it in the chat for you to send" } else { "Enter keeps it here until you hand them over" };
+            put(buf, a, 0, 5, &format!("{enter}    Esc cancel"), fg(DIM));
+            let last = (rows.len() - skip).max(1) as u16 - 1;
+            Some(Position::new(a.x + rows.last().map_or(0, |r| width(r)).min(a.width - 1), a.y + 2 + last))
+        }
+        Dialog::Find(text) => {
+            let line = Rect { y: all.bottom() - 1, height: 1, ..all };
+            Clear.render(line, buf);
+            fill(buf, line, BAR);
+            let line = inset(line, 1);
+            let x = put(buf, line, 0, 0, "Find  ", bold);
+            let x = put(buf, line, x, 0, &fit_left(text, line.width.saturating_sub(40)), fg(TEXT));
+            let missing = app.toast.is_some() && !text.is_empty();
+            let hint = if missing { "Not in this file" } else { "Enter keeps it, then n and N move between" };
+            put_right(buf, line, 0, hint, fg(if missing { AMBER } else { DIM }));
+            Some(Position::new(line.x + x, line.y))
+        }
+        Dialog::Tidy(t) => {
+            let count = t.items.as_ref().map_or(1, Vec::len) as u16;
+            let a = popup(buf, all, 104, (count + 6).max(9));
+            put(buf, a, 0, 0, "Tidy worktrees", bold);
+            let Some(items) = &t.items else {
+                put(buf, a, 0, 2, "Checking each one for work that isn't saved anywhere else", fg(DIM));
+                return None;
+            };
+            if items.is_empty() {
+                put(buf, a, 0, 2, "There are none besides the main folder.", fg(DIM));
+                return None;
+            }
+            let list = Rect { y: a.y + 2, height: a.height.saturating_sub(4), ..a };
+            let now = crate::app::now();
+            let from = t.selected.saturating_sub(list.height as usize - 1);
+            for (row, (i, c)) in items.iter().enumerate().skip(from).take(list.height as usize).enumerate() {
+                let line = Rect { y: list.y + row as u16, height: 1, ..list };
+                if i == t.selected {
+                    fill(buf, line, SELECTED);
+                }
+                let (what, colour) = match &c.state {
+                    State::Merged => ("merged, or nothing new".to_string(), GREEN),
+                    State::Unmerged(n) => (format!("{} not merged, branch stays", crate::tidy::count(*n)), AMBER),
+                    State::Keep(why) => (format!("keep: {why}"), FAINT),
+                };
+                let keep = matches!(c.state, State::Keep(_));
+                put(buf, line, 0, 0, if keep { "   " } else if c.picked { "[x]" } else { "[ ]" }, fg(TEXT));
+                let name = c.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let room = line.width.saturating_sub(46);
+                put(buf, line, 4, 0, &fit(&name, room), fg(if keep { FAINT } else { TEXT }));
+                put(buf, line, line.width.saturating_sub(40), 0, &fit(&what, 35), fg(colour));
+                put_right(buf, line, 0, &age(now - c.last_commit), fg(DIM));
+            }
+            let picked = items.iter().filter(|c| c.picked).count();
+            let s = if picked == 1 { "" } else { "s" };
+            let (text, colour) = if t.removing {
+                (format!("Removing {picked} worktree{s}"), AMBER)
+            } else if t.confirming {
+                (format!("Delete {picked} folder{s}, with ignored files like build output and .env? Branches stay.  y yes  n no"), AMBER)
+            } else {
+                ("Space pick    m pick all merged    Enter remove    Esc close".to_string(), DIM)
+            };
+            put(buf, a, 0, a.height - 1, &text, fg(colour));
+            None
         }
         Dialog::Pick(p) => {
-            let a = popup(buf, all, 90, 20);
+            let a = popup(buf, all, if p.kind == PickKind::Text { 130 } else { 90 }, 20);
             let title = match p.kind {
                 PickKind::File => "Find file  ",
+                PickKind::Text => "Find text  ",
                 PickKind::Session => "Session  ",
                 PickKind::Worktree => "Show files from  ",
             };
@@ -481,7 +996,12 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             let x = put(buf, a, x, 0, &fit_left(&p.query, a.width - x - 1), fg(TEXT));
             let list = Rect { y: a.y + 2, height: a.height - 2, ..a };
             if p.shown.is_empty() {
-                let none = if p.items.is_empty() { "Looking for files" } else { "Nothing matches" };
+                let none = match p.kind {
+                    PickKind::Text if p.busy => "Looking",
+                    PickKind::Text if p.query.chars().count() < 2 => "Searches every file git doesn't ignore",
+                    PickKind::File if p.items.is_empty() => "Looking for files",
+                    _ => "Nothing matches",
+                };
                 put(buf, list, 0, 0, none, fg(DIM));
             }
             let from = p.selected.saturating_sub(list.height as usize - 1);
@@ -490,6 +1010,12 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                     fill(buf, Rect { y: list.y + row as u16, height: 1, ..list }, SELECTED);
                 }
                 let label = &p.items[*item].0;
+                if p.kind == PickKind::Text {
+                    let place = fit_left(label, list.width / 2);
+                    let x = put(buf, list, 0, row as u16, &place, fg(TEAL));
+                    put(buf, list, x + 2, row as u16, &fit(&p.items[*item].1, list.width.saturating_sub(x + 2)), fg(TEXT));
+                    continue;
+                }
                 let text = if matches!(p.kind, PickKind::File) { fit_left(label, list.width) } else { fit(label, list.width) };
                 let session = app.sessions.iter().find(|s| matches!(p.kind, PickKind::Session) && s.id == p.items[*item].1);
                 put(buf, list, 0, row as u16, &text, fg(session.map_or(TEXT, name_colour)));
@@ -502,6 +1028,12 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
 /// The nearest of the 256 standard colours, for terminals without full colour.
 fn to_256(c: Color) -> Color {
     let Color::Rgb(r, g, b) = c else { return c };
+    // Too dark to tell apart by the sums below.
+    match c {
+        ADDED => return Color::Indexed(22),
+        REMOVED => return Color::Indexed(52),
+        _ => {}
+    }
     let (lo, hi) = (r.min(g).min(b), r.max(g).max(b));
     if hi - lo < 24 {
         let v = (r as u16 + g as u16 + b as u16) / 3;

@@ -17,8 +17,8 @@ const CODE_BG: Color = Color::Rgb(0x25, 0x29, 0x32);
 /// Longer lines of prose are hard to read. Tables and code may be wider.
 const PROSE_WIDTH: usize = 100;
 
-/// One character, its look, and the source line it came from.
-type Ch = (char, Style, usize);
+/// One character, its look, the source line it came from, and its link. Links count from 1.
+type Ch = (char, Style, usize, u16);
 type Span = (Style, String);
 
 #[derive(Debug, Clone)]
@@ -39,7 +39,12 @@ enum Body {
     Table { align: Vec<Alignment>, rows: Vec<Vec<Vec<Ch>>>, headed: bool },
 }
 
-pub struct Document(Vec<Block>);
+pub struct Document {
+    blocks: Vec<Block>,
+    links: Vec<String>,
+    /// Each heading's anchor and source line.
+    headings: Vec<(String, usize)>,
+}
 
 pub struct Row {
     pub spans: Vec<Span>,
@@ -48,6 +53,8 @@ pub struct Row {
     /// The source line it starts on.
     pub line: usize,
     pub changed: bool,
+    /// Columns that link somewhere.
+    pub links: Vec<(Range<usize>, String)>,
 }
 
 enum Container {
@@ -61,6 +68,9 @@ struct Builder {
     inside: Vec<Container>,
     styles: Vec<Style>,
     text: Vec<Ch>,
+    links: Vec<String>,
+    link: u16,
+    headings: Vec<(String, usize)>,
     /// Source offsets where lines start.
     starts: Vec<usize>,
 }
@@ -77,6 +87,9 @@ pub fn parse(source: &str) -> Document {
         inside: vec![],
         styles: vec![Style::new().fg(TEXT)],
         text: vec![],
+        links: vec![],
+        link: 0,
+        headings: vec![],
         starts: std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect(),
     };
     let mut code: Option<(String, String, usize)> = None;
@@ -148,7 +161,11 @@ pub fn parse(source: &str) -> Document {
                     if s.fg == Some(TEXT) { s.fg(WHITE) } else { s }
                 }),
                 Tag::Strikethrough => b.push_style(|s| s.add_modifier(Modifier::CROSSED_OUT)),
-                Tag::Link { .. } => b.push_style(|s| s.fg(TEAL).add_modifier(Modifier::UNDERLINED)),
+                Tag::Link { dest_url, .. } => {
+                    b.push_style(|s| s.fg(TEAL).add_modifier(Modifier::UNDERLINED));
+                    b.links.push(dest_url.to_string());
+                    b.link = b.links.len().try_into().unwrap_or(0);
+                }
                 Tag::Image { .. } => {
                     b.push_style(|s| s.fg(DIM));
                     b.add("[image: ", line);
@@ -163,6 +180,8 @@ pub fn parse(source: &str) -> Document {
             Event::End(tag) => match tag {
                 TagEnd::Paragraph => b.flush(),
                 TagEnd::Heading(_) => {
+                    let title: String = b.text.iter().map(|c| c.0).collect();
+                    b.headings.push((anchor(&title), line));
                     b.flush();
                     b.styles.pop();
                 }
@@ -170,7 +189,7 @@ pub fn parse(source: &str) -> Document {
                     b.flush();
                     // An empty list item still shows its marker.
                     if matches!(b.inside.last(), Some(Container::Item { used: false, .. })) {
-                        b.push(Body::Text(vec![(' ', Style::new(), line)]));
+                        b.push(Body::Text(vec![(' ', Style::new(), line, 0)]));
                     }
                     b.inside.pop();
                 }
@@ -210,6 +229,9 @@ pub fn parse(source: &str) -> Document {
                     b.styles.pop();
                 }
                 TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {
+                    if tag == TagEnd::Link {
+                        b.link = 0;
+                    }
                     b.styles.pop();
                 }
                 _ => {}
@@ -254,7 +276,7 @@ pub fn parse(source: &str) -> Document {
         }
     }
     b.flush();
-    Document(b.blocks)
+    Document { blocks: b.blocks, links: b.links, headings: b.headings }
 }
 
 impl Builder {
@@ -271,7 +293,8 @@ impl Builder {
     fn add(&mut self, text: &str, line: usize) {
         let style = *self.styles.last().unwrap_or(&Style::new());
         let shown = text.chars().filter(|c| *c == '\n' || !c.is_control());
-        self.text.extend(shown.map(|c| (c, style, line)));
+        let link = self.link;
+        self.text.extend(shown.map(|c| (c, style, line, link)));
     }
 
     fn flush(&mut self) {
@@ -381,7 +404,7 @@ fn wrap(text: &[Ch], max: usize) -> Vec<Range<usize>> {
 
 fn spans(text: &[Ch]) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
-    for (c, style, _) in text {
+    for (c, style, ..) in text {
         match out.last_mut() {
             Some((s, t)) if s == style => t.push(*c),
             _ => out.push((*style, c.to_string())),
@@ -408,27 +431,55 @@ fn column_widths(natural: &[usize], words: &[usize], room: usize) -> Vec<usize> 
     widths
 }
 
+/// The name a heading gets in a link, such as "still-to-decide".
+fn anchor(title: &str) -> String {
+    let kept = title.trim().to_lowercase().chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect::<String>();
+    kept.replace(' ', "-")
+}
+
 impl Document {
+    /// The source line of the heading that "#name" points to.
+    pub fn heading(&self, name: &str) -> Option<usize> {
+        let name = name.trim_start_matches('#').to_lowercase();
+        self.headings.iter().find(|(a, _)| *a == name).map(|(_, l)| *l)
+    }
+
+    /// Where the links are in text that starts at column `x`.
+    fn links_in(&self, text: &[Ch], mut x: usize, found: &mut Vec<(Range<usize>, String)>) {
+        let mut last = 0;
+        for c in text {
+            let w = char_width(c.0);
+            match (c.3, found.last_mut()) {
+                (0, _) => {}
+                (l, Some((r, _))) if l == last && r.end == x => r.end += w,
+                (l, _) => found.push((x..x + w, self.links[l as usize - 1].clone())),
+            }
+            (last, x) = (c.3, x + w);
+        }
+    }
+
     pub fn rows(&self, width: usize, marks: &Marks) -> Vec<Row> {
         let mut out: Vec<Row> = Vec::new();
         let mut line = 1;
-        for b in &self.0 {
+        for b in &self.blocks {
             let prefix_width: usize = b.rest.iter().flat_map(|(_, s)| s.chars()).map(char_width).sum();
             let room = width.saturating_sub(prefix_width).max(10);
             let begin = out.len();
-            let mut row = |body: Vec<Span>, bg, line, changed| {
+            let mut row = |body: Vec<Span>, bg, line, changed, links| {
                 let mut spans = if out.len() == begin { b.first.clone() } else { b.rest.clone() };
                 spans.extend(body);
-                out.push(Row { spans, bg, line, changed });
+                out.push(Row { spans, bg, line, changed, links });
             };
             match &b.body {
-                Body::Gap => row(vec![], None, line, false),
-                Body::Rule => row(vec![(Style::new().fg(RULE), "─".repeat(room.min(PROSE_WIDTH)))], None, line, false),
+                Body::Gap => row(vec![], None, line, false, vec![]),
+                Body::Rule => row(vec![(Style::new().fg(RULE), "─".repeat(room.min(PROSE_WIDTH)))], None, line, false, vec![]),
                 Body::Text(t) => {
                     for r in wrap(t, room.min(PROSE_WIDTH)) {
                         let t = &t[r];
                         line = t.first().map_or(line, |c| c.2);
-                        row(spans(t), None, line, t.iter().any(|c| marks.has(c.2)));
+                        let mut links = vec![];
+                        self.links_in(t, prefix_width, &mut links);
+                        row(spans(t), None, line, t.iter().any(|c| marks.has(c.2)), links);
                     }
                 }
                 Body::Code(lines, first) => {
@@ -436,12 +487,12 @@ impl Document {
                         line = first + i;
                         let chars: Vec<Ch> = l
                             .iter()
-                            .flat_map(|(c, t)| t.chars().map(|ch| (ch, Style::new().fg(*c), 0)))
+                            .flat_map(|(c, t)| t.chars().map(|ch| (ch, Style::new().fg(*c), 0, 0)))
                             .collect();
                         for r in wrap_code(&chars, room.saturating_sub(2)) {
                             let mut s = vec![(Style::new(), " ".to_string())];
                             s.extend(spans(&chars[r]));
-                            row(s, Some((prefix_width as u16, CODE_BG)), line, marks.has(line));
+                            row(s, Some((prefix_width as u16, CODE_BG)), line, marks.has(line), vec![]);
                         }
                     }
                 }
@@ -475,10 +526,11 @@ impl Document {
                         let changed = cells.iter().flatten().any(|c| marks.has(c.2));
                         let height = wrapped[n].iter().map(Vec::len).max().unwrap_or(1);
                         for y in 0..height {
-                            let mut s: Vec<Span> = Vec::new();
+                            let (mut s, mut links, mut x): (Vec<Span>, _, _) = (vec![], vec![], prefix_width);
                             for (c, w) in widths.iter().enumerate() {
                                 if c > 0 {
                                     s.push((Style::new().fg(RULE), " │ ".into()));
+                                    x += 3;
                                 }
                                 let text: &[Ch] = match (cells.get(c), wrapped[n].get(c).and_then(|r| r.get(y))) {
                                     (Some(t), Some(r)) => &t[r.clone()],
@@ -491,14 +543,16 @@ impl Document {
                                     _ => 0,
                                 };
                                 s.push((Style::new(), " ".repeat(before)));
+                                self.links_in(text, x + before, &mut links);
+                                x += w;
                                 let bold = |(st, t): Span| (if n == 0 && *headed { st.add_modifier(Modifier::BOLD) } else { st }, t);
                                 s.extend(spans(text).into_iter().map(bold));
                                 s.push((Style::new(), " ".repeat(spare - before)));
                             }
-                            row(s, None, line, changed);
+                            row(s, None, line, changed, links);
                         }
                         if (n == 0 && *headed) || (ruled && n + 1 < rows.len()) {
-                            row(rule("─┼─"), None, line, false);
+                            row(rule("─┼─"), None, line, false, vec![]);
                         }
                     }
                 }
@@ -606,6 +660,15 @@ mod tests {
     #[test]
     fn hides_html_but_keeps_its_words() {
         assert_eq!(show("<!-- note -->\n\n<details><summary>More</summary>\n\nHi\n\n</details>", 20), ["More", "", "Hi"]);
+    }
+
+    #[test]
+    fn knows_where_links_are_and_go() {
+        let md = "## Still to decide?\n\n- see [the plan](plan.md#goal) now\n\n| a | b |\n|---|---|\n| x | [y](z.md) |";
+        let rows = show_with(md, 40, Marks::Lines(HashSet::new()));
+        let links: Vec<_> = rows.iter().flat_map(|r| r.links.clone()).collect();
+        assert_eq!(links, [(6..14, "plan.md#goal".into()), (4..5, "z.md".into())]);
+        assert_eq!(parse(md).heading("#still-to-decide"), Some(1));
     }
 
     #[test]

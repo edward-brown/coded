@@ -1,4 +1,5 @@
 //! Loads one file with syntax colours and marks for changed lines.
+use crate::diff::{self, FileDiff};
 use crate::markdown::{self, Document};
 use crate::repo;
 use ratatui::style::Color;
@@ -22,6 +23,8 @@ pub struct Doc {
     pub lines: Vec<Line>,
     /// Markdown files only.
     pub preview: Option<Document>,
+    /// The whole file with its changes in place, if it has any.
+    pub diff: Option<FileDiff>,
     pub marks: Marks,
     pub modified: Option<SystemTime>,
     /// Shown instead of the text.
@@ -49,7 +52,7 @@ pub fn modified(path: &Path) -> Option<SystemTime> {
 /// Loads the file and calls `show` once with plain text, then again with colours and marks.
 pub fn load(path: &Path, worktree: &Path, mut show: impl FnMut(Doc)) {
     let modified = modified(path);
-    let doc = |lines, preview, marks, message| Doc { lines, preview, marks, modified, message };
+    let doc = |lines, preview, marks, message| Doc { lines, preview, diff: None, marks, modified, message };
     let none = || Marks::Lines(HashSet::new());
     let text = match read(path) {
         Ok(t) => t,
@@ -59,16 +62,21 @@ pub fn load(path: &Path, worktree: &Path, mut show: impl FnMut(Doc)) {
     let small = text.len() <= MAX_COLOURED_BYTES;
     let preview = || (small && is_markdown(path)).then(|| markdown::parse(&text));
     show(doc(plain.clone(), preview(), none(), None));
-    let marks = repo::changed_lines(worktree, path).map_or(Marks::All, Marks::Lines);
+    let marks = if path.starts_with(worktree) {
+        repo::changed_lines(worktree, path).map_or(Marks::All, Marks::Lines)
+    } else {
+        none()
+    };
     let lines = if small { colour(path, &text) } else { plain };
-    show(doc(lines, preview(), marks, None));
+    let diff = diff::one(worktree, path);
+    show(Doc { diff, ..doc(lines, preview(), marks, None) });
 }
 
 fn is_markdown(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub fn read(path: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|_| "This file no longer exists.".to_string())?;
     if meta.len() > MAX_BYTES {
         return Err(format!("This file is {} MB, too big to show here.", meta.len() >> 20));
@@ -82,7 +90,7 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// Tabs become spaces and control characters go, so a file can't move the cursor about.
-fn clean(line: &str) -> String {
+pub fn clean(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     for c in line.chars() {
         match c {
@@ -166,7 +174,7 @@ pub fn colour_code(language: &str, text: &str) -> Vec<Line> {
     colour_as(syntax, text)
 }
 
-fn colour(path: &Path, text: &str) -> Vec<Line> {
+pub fn colour(path: &Path, text: &str) -> Vec<Line> {
     colour_as(syntax_for(path, text), text)
 }
 

@@ -85,6 +85,11 @@ impl Tree {
         }
     }
 
+    /// Changed files that still exist, in order.
+    pub fn changed(&self) -> Vec<PathBuf> {
+        self.changes.iter().flatten().map(|(p, _)| self.root.join(p)).collect()
+    }
+
     pub fn move_by(&mut self, by: isize) {
         self.selected = self.selected.saturating_add_signed(by).min(self.rows.len().saturating_sub(1));
     }

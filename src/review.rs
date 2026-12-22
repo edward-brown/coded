@@ -1,0 +1,431 @@
+//! Every change in a worktree in one scroll, with what you've seen and your comments.
+use crate::diff::{self, FileDiff, Item, Kind, Scope};
+use crate::viewer::Line;
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+/// What a row on screen belongs to. The numbers are the file, then the item or comment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum At {
+    Head(usize),
+    Item(usize, usize),
+    Message(usize),
+    Note(usize, usize),
+    Space,
+}
+
+impl At {
+    pub fn file(self) -> Option<usize> {
+        match self {
+            At::Head(f) | At::Item(f, _) | At::Message(f) | At::Note(f, _) => Some(f),
+            At::Space => None,
+        }
+    }
+}
+
+pub struct Row {
+    pub at: At,
+    /// Wrapped lines have more than one row.
+    pub first: bool,
+    pub text: Line,
+}
+
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub path: PathBuf,
+    /// Line numbers count in the old file when only removed lines were picked.
+    pub removed: bool,
+    pub from: usize,
+    pub to: usize,
+    /// The first line's words, in case the numbers move.
+    pub quote: String,
+    pub text: String,
+}
+
+pub struct Review {
+    pub scope: Scope,
+    pub loaded: bool,
+    pub files: Vec<FileDiff>,
+    pub notes: Vec<Note>,
+    /// Row under the cursor, and where a selection began.
+    pub cursor: usize,
+    pub anchor: Option<usize>,
+    pub scroll: usize,
+    unfolded: HashSet<PathBuf>,
+    folded: HashSet<PathBuf>,
+    rows: Vec<Row>,
+    width: usize,
+}
+
+impl Review {
+    pub fn new() -> Self {
+        Self {
+            scope: Scope::Branch,
+            loaded: false,
+            files: vec![],
+            notes: vec![],
+            cursor: 0,
+            anchor: None,
+            scroll: 0,
+            unfolded: HashSet::new(),
+            folded: HashSet::new(),
+            rows: vec![],
+            width: 0,
+        }
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn set_files(&mut self, files: Vec<FileDiff>, seen: &HashSet<u64>) {
+        let place = self.place();
+        self.files = files;
+        self.loaded = true;
+        self.anchor = None;
+        self.build(seen);
+        self.go_to(place);
+    }
+
+    /// Where the cursor is, in terms that survive the rows changing.
+    fn place(&self) -> Option<(PathBuf, usize)> {
+        let at = self.rows.get(self.cursor)?.at;
+        let f = self.files.get(at.file()?)?;
+        let line = match at {
+            At::Item(_, i) => match f.items.get(i) {
+                Some(Item::Line(l)) => l.new.or(l.old).unwrap_or(0),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        Some((f.path.clone(), line))
+    }
+
+    fn go_to(&mut self, place: Option<(PathBuf, usize)>) {
+        let Some((path, line)) = place else { return self.move_to(self.cursor) };
+        let Some(f) = self.files.iter().position(|f| f.path == path) else { return self.move_to(self.cursor) };
+        let row = self.rows.iter().position(|r| match r.at {
+            At::Item(g, i) if g == f && line > 0 => matches!(&self.files[g].items[i], Item::Line(l) if l.new.or(l.old) >= Some(line)),
+            _ => false,
+        });
+        self.move_to(row.or_else(|| self.head(f)).unwrap_or(0));
+    }
+
+    fn head(&self, file: usize) -> Option<usize> {
+        self.rows.iter().position(|r| r.at == At::Head(file))
+    }
+
+    /// Seen files start folded. Folding by hand wins.
+    pub fn is_folded(&self, file: &FileDiff, seen: &HashSet<u64>) -> bool {
+        self.folded.contains(&file.path) || (seen.contains(&file.id) && !self.unfolded.contains(&file.path))
+    }
+
+    pub fn lay_out(&mut self, width: usize, seen: &HashSet<u64>) {
+        if self.width != width {
+            let place = self.place();
+            self.width = width;
+            self.build(seen);
+            self.go_to(place);
+        }
+    }
+
+    fn build(&mut self, seen: &HashSet<u64>) {
+        let mut rows = Vec::new();
+        let width = self.width.max(10);
+        for (f, file) in self.files.iter().enumerate() {
+            rows.push(Row { at: At::Head(f), first: true, text: vec![] });
+            if self.is_folded(file, seen) {
+                continue;
+            }
+            if file.message.is_some() {
+                rows.push(Row { at: At::Message(f), first: true, text: vec![] });
+            }
+            let mut left: Vec<usize> = (0..self.notes.len()).filter(|n| self.notes[*n].path == file.path).collect();
+            for (i, item) in file.items.iter().enumerate() {
+                let Item::Line(l) = item else {
+                    rows.push(Row { at: At::Item(f, i), first: true, text: vec![] });
+                    continue;
+                };
+                for (n, text) in diff::wrap(&l.text, width).into_iter().enumerate() {
+                    rows.push(Row { at: At::Item(f, i), first: n == 0, text });
+                }
+                left.retain(|n| {
+                    let note = &self.notes[*n];
+                    let here = if note.removed { l.old } else { l.new } == Some(note.to);
+                    if here {
+                        rows.push(Row { at: At::Note(f, *n), first: true, text: vec![] });
+                    }
+                    !here
+                });
+            }
+            // Comments whose lines have gone still belong to the file.
+            rows.extend(left.into_iter().map(|n| Row { at: At::Note(f, n), first: true, text: vec![] }));
+            rows.push(Row { at: At::Space, first: true, text: vec![] });
+        }
+        self.rows = rows;
+    }
+
+    fn rebuild(&mut self, seen: &HashSet<u64>) {
+        let place = self.place();
+        self.build(seen);
+        self.go_to(place);
+    }
+
+    pub fn move_to(&mut self, row: usize) {
+        self.cursor = row.min(self.rows.len().saturating_sub(1));
+        if let Some(a) = self.anchor {
+            // A selection stays inside one file.
+            let file = self.rows.get(a).and_then(|r| r.at.file());
+            let same = |r: usize| matches!(self.rows[r].at, At::Item(f, _) if Some(f) == file);
+            while self.cursor != a && !same(self.cursor) {
+                self.cursor = if self.cursor > a { self.cursor - 1 } else { self.cursor + 1 };
+            }
+        }
+    }
+
+    pub fn move_by(&mut self, by: isize) {
+        let mut to = self.cursor.saturating_add_signed(by).min(self.rows.len().saturating_sub(1));
+        if self.rows.get(to).is_some_and(|r| r.at == At::Space) {
+            to = if by < 0 { to.saturating_sub(1) } else { (to + 1).min(self.rows.len() - 1) };
+        }
+        self.move_to(to);
+    }
+
+    /// Keeps the cursor on screen.
+    pub fn follow_cursor(&mut self, height: usize) {
+        let margin = (height / 6).min(4);
+        self.scroll = self.scroll.min(self.cursor.saturating_sub(margin)).max((self.cursor + margin + 1).saturating_sub(height));
+        self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
+    }
+
+    pub fn scroll_by(&mut self, by: isize, height: usize) {
+        self.scroll = self.scroll.saturating_add_signed(by).min(self.rows.len().saturating_sub(height));
+        self.cursor = self.cursor.clamp(self.scroll, (self.scroll + height).max(1) - 1).min(self.rows.len().saturating_sub(1));
+    }
+
+    fn changed(&self, row: usize) -> bool {
+        match self.rows[row].at {
+            At::Item(f, i) => matches!(&self.files[f].items[i], Item::Line(l) if l.kind != Kind::Same),
+            _ => false,
+        }
+    }
+
+    pub fn next_change(&mut self, forward: bool) {
+        self.anchor = None;
+        let starts = |r: &usize| self.changed(*r) && (*r == 0 || !self.changed(*r - 1));
+        let to = if forward {
+            (self.cursor + 1..self.rows.len()).find(starts)
+        } else {
+            (0..self.cursor.min(self.rows.len())).rev().find(starts)
+        };
+        if let Some(r) = to {
+            self.move_to(r);
+        }
+    }
+
+    pub fn file(&self) -> Option<usize> {
+        // The blank row after a file counts as that file.
+        self.rows.get(..=self.cursor)?.iter().rev().find_map(|r| r.at.file())
+    }
+
+    pub fn next_file(&mut self, forward: bool) {
+        self.anchor = None;
+        let Some(f) = self.file() else { return };
+        let to = if forward { (f + 1).min(self.files.len() - 1) } else { f.saturating_sub(1) };
+        self.show_file(to);
+    }
+
+    /// Puts a file at the top of the screen.
+    pub fn show_file(&mut self, file: usize) {
+        self.anchor = None;
+        if let Some(r) = self.head(file) {
+            self.move_to(r);
+            self.scroll = r;
+        }
+    }
+
+    pub fn fold(&mut self, fold: bool, seen: &HashSet<u64>) {
+        let Some(f) = self.file() else { return };
+        let path = self.files[f].path.clone();
+        self.anchor = None;
+        if fold {
+            self.unfolded.remove(&path);
+            self.folded.insert(path);
+        } else {
+            self.folded.remove(&path);
+            self.unfolded.insert(path);
+        }
+        self.build(seen);
+        self.move_to(self.head(f).unwrap_or(0));
+    }
+
+    /// Marks the file as seen and goes to the next one you haven't, or takes the mark away.
+    pub fn toggle_seen(&mut self, seen: &mut HashSet<u64>) {
+        let Some(f) = self.file() else { return };
+        let (id, path) = (self.files[f].id, self.files[f].path.clone());
+        let now = !seen.remove(&id);
+        if now {
+            seen.insert(id);
+        }
+        self.anchor = None;
+        self.folded.remove(&path);
+        self.unfolded.remove(&path);
+        self.build(seen);
+        let next = (f + 1..self.files.len()).find(|n| !seen.contains(&self.files[*n].id)).filter(|_| now);
+        self.show_file(next.unwrap_or(f));
+    }
+
+    /// The selected rows, or the one under the cursor.
+    pub fn selection(&self) -> std::ops::RangeInclusive<usize> {
+        let a = self.anchor.unwrap_or(self.cursor);
+        a.min(self.cursor)..=a.max(self.cursor)
+    }
+
+    /// A comment on the selection, without its words yet.
+    pub fn draft(&self) -> Option<Note> {
+        let rows = self.rows.get(self.selection())?;
+        let lines: Vec<(usize, &diff::DiffLine)> = rows
+            .iter()
+            .filter_map(|r| match r.at {
+                At::Item(f, i) => match &self.files[f].items[i] {
+                    Item::Line(l) => Some((f, l)),
+                    Item::Skipped(_) => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let (file, _) = *lines.first()?;
+        let removed = lines.iter().all(|(_, l)| l.kind == Kind::Removed);
+        let numbers: Vec<usize> = lines.iter().filter_map(|(_, l)| if removed { l.old } else { l.new }).collect();
+        let quote = lines.iter().filter(|(_, l)| removed || l.new.is_some()).map(|(_, l)| l.plain()).find(|t| !t.trim().is_empty());
+        Some(Note {
+            path: self.files[file].path.clone(),
+            removed,
+            from: *numbers.iter().min()?,
+            to: *numbers.iter().max()?,
+            quote: quote.unwrap_or_default().trim().chars().take(80).collect(),
+            text: String::new(),
+        })
+    }
+
+    pub fn add_note(&mut self, note: Note, seen: &HashSet<u64>) {
+        self.anchor = None;
+        self.notes.push(note);
+        self.rebuild(seen);
+    }
+
+    /// Deletes the comment under the cursor.
+    pub fn delete_note(&mut self, seen: &HashSet<u64>) -> bool {
+        let Some(At::Note(_, n)) = self.rows.get(self.cursor).map(|r| r.at) else { return false };
+        let row = self.cursor;
+        self.notes.remove(n);
+        self.build(seen);
+        self.move_to(row.saturating_sub(1));
+        true
+    }
+
+    pub fn take_notes(&mut self, seen: &HashSet<u64>) -> Vec<Note> {
+        let notes = std::mem::take(&mut self.notes);
+        self.rebuild(seen);
+        notes
+    }
+}
+
+impl Note {
+    pub fn lines(&self) -> String {
+        let kind = if self.removed { "removed " } else { "" };
+        if self.from == self.to { format!("{kind}line {}", self.from) } else { format!("{kind}lines {}-{}", self.from, self.to) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::{DiffLine, What};
+    use crate::viewer::TEXT;
+
+    fn line(kind: Kind, old: Option<usize>, new: Option<usize>, text: &str) -> Item {
+        Item::Line(DiffLine { kind, old, new, text: vec![(TEXT, text.into())] })
+    }
+
+    fn file(path: &str, id: u64) -> FileDiff {
+        let items = vec![
+            Item::Skipped(2),
+            line(Kind::Same, Some(3), Some(3), "a"),
+            line(Kind::Removed, Some(4), None, "old one"),
+            line(Kind::Added, None, Some(4), "new one"),
+            line(Kind::Added, None, Some(5), "new two that is long"),
+            line(Kind::Same, Some(5), Some(6), "z"),
+        ];
+        FileDiff { path: path.into(), what: What::Edited, added: 2, removed: 1, items, message: None, id }
+    }
+
+    fn review() -> (Review, HashSet<u64>) {
+        let (mut r, seen) = (Review::new(), HashSet::new());
+        r.lay_out(10, &seen);
+        r.set_files(vec![file("a", 1), file("b", 2), file("c", 3)], &seen);
+        (r, seen)
+    }
+
+    #[test]
+    fn moves_between_changes_and_files() {
+        let (mut r, _) = review();
+        r.next_change(true);
+        assert_eq!(r.rows()[r.cursor].at, At::Item(0, 2));
+        r.next_change(true);
+        assert_eq!(r.rows()[r.cursor].at, At::Item(1, 2));
+        r.next_change(false);
+        assert_eq!(r.file(), Some(0));
+        r.next_file(true);
+        assert_eq!(r.rows()[r.cursor].at, At::Head(1));
+    }
+
+    #[test]
+    fn seeing_a_file_folds_it_and_moves_on() {
+        let (mut r, mut seen) = review();
+        r.toggle_seen(&mut seen);
+        assert!(seen.contains(&1));
+        assert_eq!(r.rows()[r.cursor].at, At::Head(1));
+        assert_eq!(r.rows().iter().filter(|x| x.at.file() == Some(0)).count(), 1);
+        // New changes to the file mean it needs looking at again.
+        r.set_files(vec![file("a", 9), file("b", 2)], &seen);
+        assert!(r.rows().iter().filter(|x| x.at.file() == Some(0)).count() > 1);
+        assert_eq!(r.rows()[r.cursor].at, At::Head(1));
+    }
+
+    #[test]
+    fn comments_sit_under_their_lines_and_survive_changes() {
+        let (mut r, seen) = review();
+        r.next_change(true);
+        assert_eq!(r.draft().map(|n| (n.lines(), n.quote)), Some(("removed line 4".into(), "old one".into())));
+        r.anchor = Some(r.cursor);
+        r.move_by(20);
+        let mut n = r.draft().unwrap();
+        assert_eq!((n.lines().as_str(), n.quote.as_str()), ("lines 4-6", "new one"));
+        (n.text, n.to) = ("why?".into(), 5);
+        r.add_note(n, &seen);
+        let at = r.rows().iter().position(|x| x.at == At::Note(0, 0)).unwrap();
+        assert_eq!(r.rows()[at - 1].at, At::Item(0, 4));
+        let mut shorter = file("a", 7);
+        shorter.items.truncate(3);
+        r.set_files(vec![shorter], &seen);
+        r.cursor = r.rows().iter().position(|x| matches!(x.at, At::Note(..))).unwrap();
+        assert!(r.delete_note(&seen));
+        assert!(r.notes.is_empty());
+    }
+
+    #[test]
+    fn copes_with_nothing_to_show() {
+        let (mut r, mut seen) = (Review::new(), HashSet::new());
+        r.lay_out(10, &seen);
+        r.set_files(vec![], &seen);
+        r.move_by(3);
+        r.next_change(true);
+        r.next_file(true);
+        r.toggle_seen(&mut seen);
+        r.fold(true, &seen);
+        r.follow_cursor(10);
+        r.scroll_by(5, 10);
+        assert!(r.draft().is_none());
+    }
+}

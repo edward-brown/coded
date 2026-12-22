@@ -38,6 +38,8 @@ pub struct Live {
     pub pid: u32,
     pub status: Status,
     pub background: bool,
+    /// It has asked something and can't carry on until you answer.
+    pub waiting: bool,
     pub cwd: PathBuf,
 }
 
@@ -313,6 +315,7 @@ fn parse_live(json: &[u8]) -> Option<HashMap<String, Live>> {
                 pid: e["pid"].as_u64()? as u32,
                 status: if e["status"] == "busy" { Status::Working } else { Status::YourTurn },
                 background: e["kind"] == "background",
+                waiting: e["status"] == "waiting",
                 cwd: e["cwd"].as_str().unwrap_or("").into(),
             },
         ))

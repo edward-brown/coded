@@ -13,9 +13,9 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Research, Kind::Plan, Kind::Implement];
+    pub const ALL: [Kind; 3] = [Kind::Research, Kind::Plan, Kind::Implement];
 
-    fn skill(self) -> &'static str {
+    pub fn skill(self) -> &'static str {
         match self {
             Kind::Research => "cs-research",
             Kind::Plan => "cs-plan",
@@ -52,6 +52,20 @@ pub fn work_folders(worktrees: &[Worktree]) -> HashMap<String, String> {
         }
     }
     map
+}
+
+/// The worktree a ticket already has: by folder name, by branch, or by a work folder only it holds.
+pub fn worktree_for<'a>(ticket: &str, worktrees: &'a [Worktree]) -> Option<&'a Worktree> {
+    let (root, rest) = worktrees.split_first()?;
+    let has = |s: &str| leading_ticket(s) == Some(ticket);
+    let holds = |w: &Worktree| {
+        let entries = std::fs::read_dir(w.path.join("docs/work")).into_iter().flatten().flatten();
+        entries.into_iter().any(|e| has(&e.file_name().to_string_lossy()))
+    };
+    let folder = rest.iter().find(|w| w.path.file_name().is_some_and(|n| has(&n.to_string_lossy())));
+    let branch = || rest.iter().find(|w| w.branch.rsplit('/').next().is_some_and(has));
+    let work = || if holds(root) { None } else { rest.iter().find(|w| holds(w)) };
+    folder.or_else(branch).or_else(work)
 }
 
 pub struct Clues<'a> {
@@ -167,6 +181,20 @@ mod tests {
         assert_eq!(words("faster-api-search"), "Faster API search");
         assert_eq!(words("sql_backups"), "SQL backups");
         assert_eq!(words("état-du-jour"), "État du jour");
+    }
+
+    #[test]
+    fn finds_the_worktree_a_ticket_has() {
+        let dir = std::env::temp_dir().join(format!("coded-names-{}", std::process::id()));
+        let tree = |name: &str, branch: &str| Worktree { path: dir.join(name), branch: branch.into() };
+        let all = [tree("App", "main"), tree("214-gift", "x"), tree("odd", "feature/231-search"), tree("spike", "1d781f82")];
+        std::fs::create_dir_all(dir.join("spike/docs/work/198-emails")).unwrap();
+        let get = |t: &str| worktree_for(t, &all).map(|w| w.path.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(get("214").as_deref(), Some("214-gift"));
+        assert_eq!(get("231").as_deref(), Some("odd"));
+        assert_eq!(get("198").as_deref(), Some("spike"));
+        assert_eq!(get("21"), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

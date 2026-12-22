@@ -1,9 +1,15 @@
 //! State, and what each key, click and background update does to it.
 use crate::files::Tree;
+use crate::alerts;
+use crate::diff::{self, FileDiff, Item, Scope};
 use crate::markdown::Row;
+use crate::naming::{self, Kind};
+use crate::paths;
+use crate::review::{self, At, Note, Review};
 use crate::repo::{self, Change, Worktree};
 use crate::sessions::{self, Live, Session, Status};
 use crate::term::Term;
+use crate::tidy::{self, Candidate, State};
 use crate::viewer::{self, Doc};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -25,6 +31,11 @@ pub enum Msg {
     Changes(PathBuf, BTreeMap<PathBuf, Change>),
     Doc(u64, Doc),
     FileList(PathBuf, Vec<String>),
+    /// What a text search found, and what it was for.
+    Found(String, Vec<(String, String)>),
+    Tidy(Vec<Candidate>),
+    Diffs(PathBuf, Scope, Vec<FileDiff>),
+    Tidied(usize, Vec<String>),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -33,8 +44,32 @@ pub enum Focus {
     Files,
 }
 
+#[derive(PartialEq, Clone, Copy)]
+pub enum Side {
+    Files,
+    Changes,
+}
+
+/// How the open file is shown.
+#[derive(PartialEq, Clone, Copy)]
+pub enum Mode {
+    Preview,
+    Source,
+    Changes,
+}
+
+/// Something on screen that can be clicked.
+#[derive(PartialEq, Clone, Copy)]
+pub enum Button {
+    Side(Side),
+    Mode(Mode),
+    Scope(Scope),
+}
+
+#[derive(PartialEq, Clone, Copy)]
 pub enum PickKind {
     File,
+    Text,
     Session,
     Worktree,
 }
@@ -45,12 +80,119 @@ pub struct Picker {
     pub items: Vec<(String, String)>,
     pub shown: Vec<usize>,
     pub selected: usize,
+    /// A text search is still running.
+    pub busy: bool,
 }
 
 pub enum Dialog {
     Pick(Picker),
-    NewSession { name: String, worktree: bool },
+    New(NewSession),
+    Comment(String),
+    /// Find in the open file.
+    Find(String),
+    Tidy(Tidy),
+    Help,
     Quit,
+}
+
+pub enum Place {
+    Existing(PathBuf),
+    NewWorktree,
+    Main,
+}
+
+pub struct NewSession {
+    pub kind: Option<Kind>,
+    pub ticket: String,
+    pub description: String,
+    pub places: Vec<Place>,
+    pub place: usize,
+    pub field: Field,
+    /// Ticket number to description, from the work folders.
+    pub known: HashMap<String, String>,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Field {
+    Skill,
+    Ticket,
+    Description,
+    Place,
+}
+
+impl Field {
+    pub const ALL: [Field; 4] = [Field::Skill, Field::Ticket, Field::Description, Field::Place];
+
+    fn step(self, by: usize) -> Self {
+        let at = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ALL[(at + by) % Self::ALL.len()]
+    }
+}
+
+impl NewSession {
+    fn new(worktrees: &[Worktree]) -> Self {
+        let mut n = Self {
+            kind: Some(Kind::Research),
+            ticket: String::new(),
+            description: String::new(),
+            places: vec![],
+            place: 0,
+            field: Field::Skill,
+            known: naming::work_folders(worktrees),
+        };
+        n.ticket_changed(worktrees);
+        n
+    }
+
+    fn ticket_changed(&mut self, worktrees: &[Worktree]) {
+        let existing = naming::worktree_for(&self.ticket, worktrees).map(|w| Place::Existing(w.path.clone()));
+        self.places = existing.into_iter().chain([Place::NewWorktree, Place::Main]).collect();
+        self.place = 0;
+    }
+
+    /// What was typed, or else what the ticket's work folder says.
+    pub fn about(&self) -> &str {
+        let typed = self.description.trim();
+        if typed.is_empty() { self.known.get(&self.ticket).map_or("", |s| s) } else { typed }
+    }
+
+    /// "214 - Gift cards - Plan", leaving out whatever is missing.
+    pub fn title(&self) -> String {
+        let kind = self.kind.map_or("", Kind::label);
+        [self.ticket.as_str(), self.about(), kind].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" - ")
+    }
+
+    fn change(&mut self, forward: bool) {
+        let turn = |at: usize, len: usize| if forward { (at + 1) % len } else { (at + len - 1) % len };
+        match self.field {
+            Field::Skill => {
+                let all: Vec<Option<Kind>> = Kind::ALL.into_iter().map(Some).chain([None]).collect();
+                let at = all.iter().position(|k| *k == self.kind).unwrap_or(0);
+                self.kind = all[turn(at, all.len())];
+            }
+            Field::Place => self.place = turn(self.place, self.places.len()),
+            _ => {}
+        }
+    }
+}
+
+pub struct Tidy {
+    /// `None` while looking.
+    pub items: Option<Vec<Candidate>>,
+    pub selected: usize,
+    pub confirming: bool,
+    pub removing: bool,
+}
+
+/// What the mouse button is holding.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Side,
+    Split,
+    /// Pressed in a file at this column and row, on this source line.
+    File { from: (u16, u16), line: usize },
+    /// Pressed in the review on this row.
+    Review { from: (u16, u16), row: usize },
 }
 
 pub struct FileView {
@@ -58,12 +200,42 @@ pub struct FileView {
     pub worktree: PathBuf,
     pub doc: Option<Doc>,
     pub scroll: usize,
+    /// Selected source lines: where the selection began, and where it is now.
+    pub marked: Option<(usize, usize)>,
+    /// The source line drawn on each row of the screen.
+    pub drawn: Vec<usize>,
+    /// Links drawn: row, columns, and where they go.
+    pub links: Vec<(u16, std::ops::Range<u16>, String)>,
+    /// A line to go to once the file has loaded.
+    goto: Option<usize>,
+    /// Or a heading.
+    goto_heading: Option<String>,
     id: u64,
     /// The preview wrapped to a width, kept until the file or the width changes.
     rows: Option<(u16, Vec<Row>)>,
+    /// The same for the view with changes.
+    diff_rows: Option<(u16, Vec<review::Row>)>,
 }
 
 impl FileView {
+    fn new(path: PathBuf, worktree: PathBuf, id: u64) -> Self {
+        Self { path, worktree, doc: None, scroll: 0, marked: None, drawn: vec![], links: vec![], goto: None, goto_heading: None, id, rows: None, diff_rows: None }
+    }
+
+    /// First and last selected lines.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        self.marked.map(|(a, b)| (a.min(b), a.max(b)))
+    }
+
+    fn line_text(&self, line: usize) -> String {
+        let l = self.doc.as_ref().and_then(|d| d.lines.get(line.checked_sub(1)?));
+        l.map(|l| l.iter().map(|(_, t)| t.as_str()).collect()).unwrap_or_default()
+    }
+
+    fn line_count(&self) -> usize {
+        self.doc.as_ref().map_or(0, |d| d.lines.len())
+    }
+
     pub fn has_preview(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| d.preview.is_some())
     }
@@ -86,10 +258,80 @@ impl FileView {
         self.rows.as_ref().map_or(&[], |(_, r)| r)
     }
 
-    fn height(&self, preview: bool) -> usize {
-        if preview { self.rows().len() } else { self.doc.as_ref().map_or(0, |d| d.lines.len()) }
+    pub fn diff(&self) -> Option<&FileDiff> {
+        self.doc.as_ref()?.diff.as_ref()
+    }
+
+    pub fn lay_out_changes(&mut self, width: u16) {
+        if self.diff_rows.as_ref().is_some_and(|(w, _)| *w == width) {
+            return;
+        }
+        let line = self.diff_rows.is_some().then(|| self.line_at(Mode::Changes, self.scroll));
+        let Some(d) = self.diff() else { return };
+        let mut rows = Vec::new();
+        for (i, item) in d.items.iter().enumerate() {
+            let Item::Line(l) = item else { continue };
+            let parts = diff::wrap(&l.text, width as usize).into_iter().enumerate();
+            rows.extend(parts.map(|(n, text)| review::Row { at: At::Item(0, i), first: n == 0, text }));
+        }
+        self.diff_rows = Some((width, rows));
+        if let Some(line) = line {
+            self.scroll = self.row_at(Mode::Changes, line);
+        }
+    }
+
+    pub fn diff_rows(&self) -> &[review::Row] {
+        self.diff_rows.as_ref().map_or(&[], |(_, r)| r)
+    }
+
+    /// The source line a row of the changes shows. Removed lines count as the one that follows.
+    pub fn diff_line(&self, row: usize) -> usize {
+        let next = |r: &review::Row| match (r.at, self.diff()) {
+            (At::Item(_, i), Some(d)) => match &d.items[i] {
+                Item::Line(l) => l.new,
+                Item::Skipped(_) => None,
+            },
+            _ => None,
+        };
+        self.diff_rows().iter().skip(row).find_map(next).unwrap_or(self.line_count().max(1))
+    }
+
+    fn line_at(&self, mode: Mode, row: usize) -> usize {
+        match mode {
+            Mode::Preview => self.rows().get(row).map_or(1, |r| r.line),
+            Mode::Source => row + 1,
+            Mode::Changes => self.diff_line(row),
+        }
+    }
+
+    fn row_at(&self, mode: Mode, line: usize) -> usize {
+        match mode {
+            Mode::Preview => row_of_line(self.rows(), line),
+            Mode::Source => line.saturating_sub(1),
+            Mode::Changes => (0..self.diff_rows().len()).find(|r| self.diff_line(*r) >= line).unwrap_or(0),
+        }
+    }
+
+    fn height(&self, mode: Mode) -> usize {
+        match mode {
+            Mode::Preview => self.rows().len(),
+            Mode::Source => self.line_count(),
+            Mode::Changes => self.diff_rows().len(),
+        }
+    }
+
+    /// Makes sure the rows for a way of showing it are ready.
+    fn prepare(&mut self, mode: Mode, width: u16) {
+        match mode {
+            Mode::Preview => self.lay_out(width.saturating_sub(3)),
+            Mode::Source => {}
+            Mode::Changes => self.lay_out_changes(width.saturating_sub(DIFF_GUTTER)),
+        }
     }
 }
+
+/// Columns for both line numbers and the sign in a comparison.
+pub const DIFF_GUTTER: u16 = 14;
 
 fn row_of_line(rows: &[Row], line: usize) -> usize {
     rows.iter().position(|r| r.line >= line).unwrap_or(rows.len().saturating_sub(1))
@@ -101,6 +343,9 @@ pub struct Areas {
     pub sessions: Rect,
     pub files: Rect,
     pub main: Rect,
+    /// The line between the two sides, and the "Files" heading. Both can be dragged.
+    pub divider: Rect,
+    pub split: Rect,
 }
 
 pub struct App {
@@ -112,6 +357,20 @@ pub struct App {
     pub show_archived: bool,
     /// Show Markdown as written rather than previewed.
     pub show_source: bool,
+    /// Show open files with their changes.
+    pub show_changes: bool,
+    /// Which tab the left side is on.
+    pub side: Side,
+    /// The main pane shows every change, when no file is open.
+    pub reviewing: bool,
+    pub reviews: HashMap<PathBuf, Review>,
+    /// Changes you've marked as seen, by `FileDiff::id`.
+    pub seen: std::collections::HashSet<u64>,
+    /// Tabs and switches as last drawn.
+    pub buttons: Vec<(Rect, Button)>,
+    /// The file drawn on each row of the list of changes.
+    pub change_list: Vec<Option<usize>>,
+    pub list_scroll: usize,
     pub archived_count: usize,
     /// Everything found, archived or not.
     all: Vec<Session>,
@@ -131,6 +390,24 @@ pub struct App {
     pub areas: Areas,
     pub quit: bool,
     pub extra_args: Vec<String>,
+    /// Size of the left side, and of the session list, if you've changed them.
+    pub side_width: Option<u16>,
+    pub list_height: Option<u16>,
+    pub hide_side: bool,
+    /// A short message in the bottom bar.
+    pub toast: Option<(String, Instant)>,
+    pub alerts: bool,
+    /// What to highlight in the open file.
+    pub find: String,
+    /// The main pane as last drawn, to find paths under the mouse.
+    pub main_text: Vec<Vec<char>>,
+    /// Whether this terminal window is in front.
+    focused: bool,
+    drag: Option<Drag>,
+    /// Files to go back to, with the line.
+    history: Vec<(PathBuf, usize)>,
+    /// Comments waiting for a session to be ready.
+    queued: Vec<(String, String)>,
     trees: HashMap<PathBuf, Tree>,
     /// Worktree picked by hand for a session, until the session moves by itself.
     pinned: HashMap<String, (PathBuf, PathBuf)>,
@@ -139,6 +416,8 @@ pub struct App {
     start_when_known: bool,
     tx: Sender<Msg>,
     watch: Sender<PathBuf>,
+    /// Asks for a comparison. Absent in tests.
+    diffs: Option<Sender<(PathBuf, Scope)>>,
     next_id: u64,
 }
 
@@ -147,7 +426,9 @@ impl App {
         let (tx, rx) = channel();
         let watch = spawn_change_watcher(tx.clone());
         spawn_scanner(worktrees[0].path.clone(), worktrees.clone(), tx.clone());
-        let app = Self::idle(worktrees, extra_args, tx, watch);
+        let diffs = spawn_differ(tx.clone());
+        let mut app = Self::idle(worktrees, extra_args, tx, watch);
+        app.diffs = Some(diffs);
         app.watch_current();
         (app, rx)
     }
@@ -162,6 +443,14 @@ impl App {
             sessions: vec![],
             show_archived: false,
             show_source: false,
+            show_changes: false,
+            side: Side::Files,
+            reviewing: false,
+            reviews: HashMap::new(),
+            seen: std::collections::HashSet::new(),
+            buttons: vec![],
+            change_list: vec![],
+            list_scroll: 0,
             archived_count: 0,
             all: vec![],
             live: HashMap::new(),
@@ -179,12 +468,24 @@ impl App {
             areas: Areas::default(),
             quit: false,
             extra_args,
+            side_width: None,
+            list_height: None,
+            hide_side: false,
+            toast: None,
+            alerts: true,
+            find: String::new(),
+            main_text: vec![],
+            focused: true,
+            drag: None,
+            history: vec![],
+            queued: vec![],
             trees: HashMap::new(),
             pinned: HashMap::new(),
             fresh: vec![],
             start_when_known: false,
             tx,
             watch,
+            diffs: None,
             next_id: 0,
         }
     }
@@ -231,6 +532,98 @@ impl App {
 
     fn watch_current(&self) {
         let _ = self.watch.send(self.worktree());
+        self.want_diffs();
+    }
+
+    /// Compares the current worktree again, if its changes are on show.
+    fn want_diffs(&self) {
+        if self.side == Side::Changes || self.reviewing {
+            let w = self.worktree();
+            let scope = self.reviews.get(&w).map_or(Scope::Branch, |r| r.scope);
+            if let Some(d) = &self.diffs {
+                let _ = d.send((w, scope));
+            }
+        }
+    }
+
+    pub fn review(&mut self) -> &mut Review {
+        let w = self.worktree();
+        self.reviews.entry(w).or_insert_with(Review::new)
+    }
+
+    /// Compares the current worktree and waits for it.
+    #[cfg(test)]
+    pub fn review_now(&mut self) {
+        let w = self.worktree();
+        let (_, mut files) = diff::all(&w, Scope::Branch, None).unwrap().unwrap();
+        diff::colour_all(&w, Scope::Branch, &mut files, &[]);
+        self.show_changes_tab();
+        self.handle(Msg::Diffs(w, Scope::Branch, files));
+    }
+
+    pub fn show_changes_tab(&mut self) {
+        self.side = Side::Changes;
+        self.reviewing = true;
+        self.file = None;
+        self.focus = Focus::Main;
+        self.want_diffs();
+    }
+
+    pub fn press(&mut self, b: Button) {
+        match b {
+            Button::Side(Side::Changes) => self.show_changes_tab(),
+            Button::Side(Side::Files) => {
+                self.side = Side::Files;
+                self.reviewing = false;
+            }
+            Button::Mode(m) => self.set_mode(m),
+            Button::Scope(s) => {
+                let r = self.review();
+                if r.scope != s {
+                    r.scope = s;
+                    r.loaded = false;
+                    self.want_diffs();
+                }
+            }
+        }
+    }
+
+    /// How the open file is being shown.
+    pub fn mode(&self) -> Mode {
+        let Some(f) = &self.file else { return Mode::Source };
+        if self.show_changes && f.diff().is_some_and(|d| d.message.is_none()) {
+            Mode::Changes
+        } else if !self.show_source && f.has_preview() {
+            Mode::Preview
+        } else {
+            Mode::Source
+        }
+    }
+
+    /// Changes how files are shown, keeping the same part of this one in view.
+    fn set_mode(&mut self, to: Mode) {
+        let (from, width) = (self.mode(), self.areas.main.width);
+        self.show_changes = to == Mode::Changes;
+        if to != Mode::Changes && self.file.as_ref().is_some_and(FileView::has_preview) {
+            self.show_source = to == Mode::Source;
+        }
+        let to = self.mode();
+        if let Some(f) = &mut self.file {
+            let line = f.line_at(from, f.scroll);
+            f.prepare(to, width);
+            f.scroll = if f.scroll == 0 { 0 } else { f.row_at(to, line) };
+        }
+    }
+
+    fn toggle_changes(&mut self) {
+        if self.show_changes {
+            let back = if !self.show_source && self.file.as_ref().is_some_and(FileView::has_preview) { Mode::Preview } else { Mode::Source };
+            self.set_mode(back);
+        } else if self.file.as_ref().is_some_and(|f| f.doc.is_some() && f.diff().is_none()) {
+            self.say("This file has no changes.");
+        } else {
+            self.set_mode(Mode::Changes);
+        }
     }
 
     pub fn handle(&mut self, msg: Msg) {
@@ -239,6 +632,8 @@ impl App {
             Msg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => self.key(k),
             Msg::Input(Event::Paste(t)) => self.paste(&t),
             Msg::Input(Event::Mouse(m)) => self.mouse(m),
+            Msg::Input(Event::FocusGained) => self.focused = true,
+            Msg::Input(Event::FocusLost) => self.focused = false,
             Msg::Input(_) => {}
             Msg::Exited(key, pid) => self.exited(&key, pid),
             Msg::Scan { worktrees, sessions, live } => self.scanned(worktrees, sessions, live),
@@ -246,21 +641,46 @@ impl App {
                 if let Some(t) = self.trees.get_mut(&w) {
                     t.set_changes(c);
                 }
+                self.want_diffs();
+            }
+            Msg::Diffs(w, scope, files) => {
+                let r = self.reviews.entry(w).or_insert_with(Review::new);
+                if r.scope == scope {
+                    let first = !r.loaded;
+                    r.set_files(files, &self.seen);
+                    if first {
+                        r.show_file(0);
+                    }
+                }
             }
             Msg::Doc(id, doc) => {
                 if let Some(f) = self.file.as_mut().filter(|f| f.id == id) {
                     if f.doc.as_ref().is_some_and(|d| d.preview.is_some()) && doc.preview.is_none() {
                         f.rows = None;
                     }
+                    let line = f.diff_rows.is_some().then(|| f.line_at(Mode::Changes, f.scroll));
+                    let changes = f.diff_rows.take().filter(|_| self.show_changes);
                     f.doc = Some(doc);
+                    if let (Some((w, _)), Some(line)) = (changes, line) {
+                        f.lay_out_changes(w);
+                        f.scroll = f.row_at(Mode::Changes, line);
+                    }
                     // Wrap again, at the width it had.
-                    if let Some((w, _)) = f.rows {
+                    if let Some((w, _)) = f.rows.as_ref().map(|r| (r.0, ())) {
                         let scroll = f.scroll;
                         f.rows = None;
                         f.lay_out(w);
                         f.scroll = scroll;
                     }
-                    f.scroll = f.scroll.min(f.height(f.has_preview() && !self.show_source).max(1) - 1);
+                    let mode = self.mode();
+                    let width = self.areas.main.width;
+                    let Some(f) = &mut self.file else { return };
+                    f.prepare(mode, width);
+                    f.scroll = f.scroll.min(f.height(mode).max(1) - 1);
+                    let heading = f.goto_heading.take().and_then(|h| f.doc.as_ref()?.preview.as_ref()?.heading(&h));
+                    if let Some(line) = heading.or(f.goto.take()) {
+                        self.jump(line);
+                    }
                 }
             }
             Msg::FileList(w, files) => {
@@ -270,6 +690,31 @@ impl App {
                 {
                     p.items = files.into_iter().map(|f| (f, String::new())).collect();
                     p.filter();
+                }
+            }
+            Msg::Found(query, found) => {
+                if let Some(Dialog::Pick(p)) = &mut self.dialog
+                    && p.kind == PickKind::Text
+                    && p.query == query
+                {
+                    p.shown = (0..found.len()).collect();
+                    (p.items, p.selected, p.busy) = (found, 0, false);
+                }
+            }
+            Msg::Tidy(items) => {
+                if let Some(Dialog::Tidy(t)) = &mut self.dialog {
+                    t.items = Some(items);
+                }
+            }
+            Msg::Tidied(gone, problems) => {
+                let said = match (gone, problems.first()) {
+                    (1, None) => "Removed 1 worktree. Its branch is still there.".into(),
+                    (n, None) => format!("Removed {n} worktrees. Their branches are still there."),
+                    (n, Some(p)) => format!("Removed {n}. Kept {}, first {p}", problems.len()),
+                };
+                self.say(said);
+                if matches!(self.dialog, Some(Dialog::Tidy(_))) {
+                    self.dialog = None;
                 }
             }
         }
@@ -299,7 +744,8 @@ impl App {
         }
         self.live_failed = live.is_none();
         self.live_known = true;
-        self.live = live.unwrap_or_default();
+        let was = std::mem::replace(&mut self.live, live.unwrap_or_default());
+        self.alert(&was);
         // "/clear" and "/resume" give a running process a different session.
         for (id, l) in &self.live {
             let old = self.terms.iter().find(|(k, t)| t.pid == Some(l.pid) && *k != id).map(|(k, _)| k.clone());
@@ -340,9 +786,78 @@ impl App {
             self.watch_current();
         }
         self.tree().refresh();
+        self.send_queued();
         if std::mem::take(&mut self.start_when_known) {
             self.open_session();
         }
+    }
+
+    /// Tells you when a session stops working, unless you're looking at it.
+    fn alert(&self, was: &HashMap<String, Live>) {
+        for (id, l) in self.live.iter().filter(|_| self.alerts) {
+            let stopped = l.status == Status::YourTurn && was.get(id).is_some_and(|w| w.status == Status::Working);
+            let looking = self.focused && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
+            if stopped
+                && !looking
+                && let Some(s) = self.all.iter().find(|s| &s.id == id)
+            {
+                alerts::notify(&s.title, if l.waiting { "Claude needs an answer" } else { "Claude has finished" });
+            }
+        }
+    }
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now()));
+    }
+
+    /// Puts comments in a session's prompt once it can take them. You press Enter to send.
+    fn send_queued(&mut self) {
+        let ready = |id: &str| self.terms.get(id).filter(|_| self.live.get(id).is_some_and(|l| !l.waiting));
+        self.queued.retain(|(id, text)| match ready(id) {
+            Some(t) => {
+                t.paste(text);
+                false
+            }
+            None => self.terms.contains_key(id),
+        });
+    }
+
+    fn comment(&mut self, note: &str) {
+        if self.file.is_none() && self.reviewing {
+            // These stay beside the code until you hand them over together.
+            let w = self.worktree();
+            if let Some(r) = self.reviews.get_mut(&w)
+                && let Some(draft) = r.draft()
+            {
+                r.add_note(Note { text: note.into(), ..draft }, &self.seen);
+            }
+            return;
+        }
+        let Some(id) = self.selected.clone() else { return };
+        let Some(f) = &mut self.file else { return };
+        let Some((from, to)) = f.selection() else { return };
+        // The words help Claude find the place if the lines have moved.
+        let first = (from..=to).map(|l| f.line_text(l)).find(|t| !t.trim().is_empty()).unwrap_or_default();
+        let quote: String = first.trim().chars().take(80).collect();
+        f.marked = None;
+        let worktree = f.worktree.clone();
+        let path = f.path.strip_prefix(&worktree).unwrap_or(&f.path).to_path_buf();
+        let text = self.comment_text(&id, &worktree, &Note { path, removed: false, from, to, quote, text: note.into() });
+        if self.is_elsewhere(&id) {
+            self.say("This session is open in another terminal, so the comment has nowhere to go.");
+            return;
+        }
+        if !self.terms.contains_key(&id) {
+            self.open_session();
+        }
+        self.queued.push((id.clone(), text));
+        self.send_queued();
+        let waiting = self.queued.iter().any(|(i, _)| *i == id);
+        self.say(if waiting {
+            "Comment saved. It goes in the chat when Claude can take it."
+        } else {
+            "Added to the chat. Comment on more lines, or Esc to go there and send."
+        });
     }
 
     fn relist(&mut self) {
@@ -375,7 +890,10 @@ impl App {
 
     fn show_chat(&mut self) {
         self.file = None;
+        self.reviewing = false;
         self.focus = Focus::Main;
+        self.find.clear();
+        self.history.clear();
     }
 
     /// Resumes the selected session in the main pane, unless it's already running somewhere.
@@ -393,7 +911,8 @@ impl App {
     }
 
     fn launch(&mut self, id: String, mut args: Vec<String>, dir: &Path) {
-        args.extend(self.extra_args.iter().cloned());
+        let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+        args.splice(at..at, self.extra_args.iter().cloned());
         self.notes.remove(&id);
         let (tx, key) = (self.tx.clone(), id.clone());
         let pid = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -416,41 +935,151 @@ impl App {
         }
     }
 
-    fn new_session(&mut self, name: &str, worktree: bool) {
+    fn new_session(&mut self, n: NewSession) {
         let id = uuid();
+        let title = n.title();
         let mut args = vec!["--session-id".to_string(), id.clone()];
-        let title = if name.is_empty() { "New session" } else { name };
-        if !name.is_empty() {
-            args.extend(["--name".into(), name.into()]);
+        // Without a description, Claude's own title says more than "214 - Plan".
+        if !n.about().is_empty() {
+            args.extend(["--name".into(), title.clone()]);
         }
-        if worktree {
-            args.push("--worktree".into());
-            if !name.is_empty() {
-                args.push(slug(name));
+        let mut dir = self.root.clone();
+        match &n.places[n.place] {
+            Place::Existing(path) => dir = path.clone(),
+            Place::NewWorktree => {
+                args.push("--worktree".into());
+                let name = format!("{} {}", n.ticket, n.about());
+                if !name.trim().is_empty() {
+                    args.push(slug(&name));
+                }
             }
+            Place::Main => {}
+        }
+        if let Some(k) = n.kind {
+            // After "--", so it can't be read as an option's value.
+            args.extend(["--".into(), format!("/{} {}", k.skill(), n.ticket).trim_end().into()]);
         }
         let s = Session {
             id: id.clone(),
-            title: title.into(),
-            kind: None,
+            title: if title.is_empty() { "New session".into() } else { title },
+            kind: n.kind,
             archived: false,
-            start_dir: self.root.clone(),
-            worktree: self.root.clone(),
+            start_dir: dir.clone(),
+            worktree: dir.clone(),
             last_active: now(),
         };
         self.fresh.push(s.clone());
         self.sessions.insert(0, s);
         self.session_scroll = 0;
         self.select(id.clone(), false);
-        let root = self.root.clone();
-        self.launch(id, args, &root);
+        self.launch(id, args, &dir);
     }
 
     pub fn open_file(&mut self, path: PathBuf) {
         let worktree = self.worktree();
         self.next_id += 1;
-        self.file = Some(FileView { path, worktree, doc: None, scroll: 0, id: self.next_id, rows: None });
+        self.file = Some(FileView::new(path, worktree, self.next_id));
         self.load_file();
+    }
+
+    /// Opens a file at a line, remembering the one you were in.
+    fn visit(&mut self, path: PathBuf, line: Option<usize>) {
+        if let Some(f) = &self.file {
+            self.history.push((f.path.clone(), f.drawn.first().copied().unwrap_or(1)));
+        }
+        self.focus = Focus::Main;
+        if path.starts_with(self.worktree()) {
+            self.tree().reveal(&path);
+        }
+        self.open_file(path);
+        if let Some(f) = &mut self.file {
+            f.goto = line;
+            f.marked = line.map(|l| (l, l));
+        }
+    }
+
+    fn back(&mut self) {
+        if let Some((path, line)) = self.history.pop() {
+            self.open_file(path);
+            if let Some(f) = &mut self.file {
+                f.goto = Some(line);
+            }
+        }
+    }
+
+    /// Follows a link or path: another file, a heading in this one, or a web page.
+    fn follow(&mut self, text: &str) -> bool {
+        if let Some(name) = text.strip_prefix('#') {
+            let line = self.file.as_ref().and_then(|f| f.doc.as_ref()?.preview.as_ref()?.heading(name));
+            if let Some(line) = line {
+                self.jump(line);
+            }
+            return line.is_some();
+        }
+        if paths::is_web(text) {
+            alerts::open_web(text);
+            return true;
+        }
+        let Some(target) = paths::parse(text) else { return false };
+        let tree = self.worktree();
+        let beside = self.file.as_ref().and_then(|f| Some(f.path.parent()?.to_path_buf()));
+        // A link in a document counts from that document first.
+        let folders: Vec<PathBuf> = [Some(tree.clone()), beside, Some(self.root.clone())].into_iter().flatten().collect();
+        let near = self.file.is_some() && folders.get(1).is_some_and(|b| b.join(&target.text).exists());
+        let found = if near {
+            folders[1].join(&target.text).canonicalize().ok()
+        } else {
+            paths::resolve(&target.text, &folders, || repo::all_files(&tree))
+        };
+        match found {
+            Some(p) if p.is_dir() => {
+                self.tree().reveal(&p);
+                self.focus = Focus::Files;
+                self.hide_side = false;
+                true
+            }
+            Some(p) => {
+                self.visit(p, target.line);
+                if let (Some(f), None) = (&mut self.file, target.line) {
+                    f.goto_heading = text.split_once('#').map(|(_, h)| h.to_string());
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Scrolls so a source line is near the top.
+    fn jump(&mut self, line: usize) {
+        let (mode, area) = (self.mode(), self.areas.main);
+        let Some(f) = &mut self.file else { return };
+        f.prepare(mode, area.width);
+        let row = f.row_at(mode, line);
+        f.scroll = row.saturating_sub(area.height as usize / 4).min(f.height(mode).saturating_sub(1));
+    }
+
+    /// Goes to the next line with the search text, wrapping round.
+    fn find_next(&mut self, forward: bool, from: Option<usize>) {
+        let Some(f) = &mut self.file else { return };
+        let total = f.line_count();
+        if self.find.is_empty() || total == 0 {
+            return;
+        }
+        let any_case = !self.find.chars().any(char::is_uppercase);
+        let hit = |n: usize| {
+            let t = f.line_text(n);
+            if any_case { t.to_lowercase().contains(&self.find) } else { t.contains(&self.find) }
+        };
+        let here = from.or(f.marked.map(|m| m.1)).or(f.drawn.first().copied()).unwrap_or(1);
+        let start = if from.is_some() { 0 } else { 1 };
+        let found = (start..=total).map(|i| (here - 1 + if forward { i } else { total * 2 - i }) % total + 1).find(|n| hit(*n));
+        match found {
+            Some(n) => {
+                f.marked = Some((n, n));
+                self.jump(n);
+            }
+            None => self.say(format!("\"{}\" isn't in this file", self.find)),
+        }
     }
 
     /// Opens a file and waits for it to load.
@@ -459,7 +1088,8 @@ impl App {
         let worktree = self.worktree();
         let mut docs = vec![];
         viewer::load(&path, &worktree, |d| docs.push(d));
-        self.file = Some(FileView { path, worktree, doc: docs.pop(), scroll: 0, id: 0, rows: None });
+        self.file = Some(FileView::new(path, worktree, 0));
+        self.file.as_mut().unwrap().doc = docs.pop();
     }
 
     fn load_file(&self) {
@@ -474,6 +1104,9 @@ impl App {
 
     /// Called about once a second: picks up edits Claude makes to the file on screen.
     pub fn tick(&mut self) {
+        if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6)) {
+            self.toast = None;
+        }
         if let Some(f) = &mut self.file
             && let Some(d) = &mut f.doc
         {
@@ -491,12 +1124,20 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::Pick(p)) => {
                 p.query.extend(text.chars().filter(|c| !c.is_control()));
-                p.filter();
+                self.requery();
             }
-            Some(Dialog::NewSession { name, .. }) => name.extend(text.chars().filter(|c| !c.is_control())),
-            Some(Dialog::Quit) => {}
+            Some(Dialog::Comment(t)) => t.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            Some(Dialog::Find(t)) => t.extend(text.chars().filter(|c| !c.is_control())),
+            Some(Dialog::New(n)) if n.field == Field::Description => n.description.extend(text.chars().filter(|c| !c.is_control())),
+            Some(Dialog::New(n)) => {
+                n.ticket = text.chars().filter(char::is_ascii_digit).take(7).collect();
+                n.field = Field::Ticket;
+                n.ticket_changed(&self.worktrees);
+            }
+            Some(_) => {}
             None => {
                 if self.file.is_none()
+                    && !self.reviewing
                     && let Some(t) = self.selected.as_ref().and_then(|id| self.terms.get(id))
                 {
                     t.paste(text);
@@ -532,7 +1173,12 @@ impl App {
                 }
             }
             KeyCode::Char('c') => self.show_chat(),
-            KeyCode::Char('e') => self.focus = if self.focus == Focus::Files { Focus::Main } else { Focus::Files },
+            KeyCode::Char('d') => self.show_changes_tab(),
+            KeyCode::Char('e') => {
+                self.press(Button::Side(Side::Files));
+                self.focus = if self.focus == Focus::Files { Focus::Main } else { Focus::Files };
+                self.hide_side &= self.focus == Focus::Main;
+            }
             KeyCode::Char('/') => self.find_file(),
             KeyCode::Char('s') => {
                 let items = self.sessions.iter().map(|s| (s.title.clone(), s.id.clone())).collect();
@@ -542,7 +1188,17 @@ impl App {
                 let items = self.worktrees.iter().map(|w| (self.short(&w.path), w.path.to_string_lossy().into())).collect();
                 self.dialog = Some(Dialog::Pick(Picker::new(PickKind::Worktree, items)));
             }
-            KeyCode::Char('n') => self.dialog = Some(Dialog::NewSession { name: String::new(), worktree: true }),
+            KeyCode::Char('n') => self.dialog = Some(Dialog::New(NewSession::new(&self.worktrees))),
+            KeyCode::Char('f') => self.dialog = Some(Dialog::Pick(Picker::new(PickKind::Text, vec![]))),
+            KeyCode::Char('b') => {
+                self.hide_side = !self.hide_side;
+                if self.hide_side {
+                    self.focus = Focus::Main;
+                }
+                self.save_layout();
+            }
+            KeyCode::Char('t') => self.tidy(),
+            KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Char('a') => {
                 self.show_archived = !self.show_archived;
                 self.relist();
@@ -560,6 +1216,74 @@ impl App {
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
             _ => {}
         }
+    }
+
+    fn tidy(&mut self) {
+        self.dialog = Some(Dialog::Tidy(Tidy { items: None, selected: 0, confirming: false, removing: false }));
+        // A session that's running, here or elsewhere, needs its worktree.
+        let running = self.all.iter().chain(&self.fresh).filter(|s| self.live.contains_key(&s.id) || self.terms.contains_key(&s.id));
+        let mut in_use: Vec<PathBuf> = running.map(|s| s.worktree.clone()).collect();
+        in_use.extend(self.live.values().filter_map(|l| Some(sessions::worktree_of(&l.cwd, &self.worktrees)?.to_path_buf())));
+        let (tx, worktrees) = (self.tx.clone(), self.worktrees.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Tidy(tidy::look(&worktrees, &in_use)));
+        });
+    }
+
+    fn layout_file() -> Option<PathBuf> {
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        let state = state.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+        Some(state.join("coded/layout.json"))
+    }
+
+    pub fn load_seen(&mut self) {
+        let saved = Self::layout_file().and_then(|f| std::fs::read(f.with_file_name("seen.json")).ok());
+        let ids: Vec<u64> = saved.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        self.seen = ids.into_iter().collect();
+    }
+
+    fn save_seen(&self) {
+        if let Some(f) = Self::layout_file().filter(|_| self.diffs.is_some()) {
+            let _ = f.parent().map(std::fs::create_dir_all);
+            let ids: Vec<u64> = self.seen.iter().copied().collect();
+            let _ = std::fs::write(f.with_file_name("seen.json"), serde_json::json!(ids).to_string());
+        }
+    }
+
+    pub fn load_layout(&mut self) {
+        let saved = Self::layout_file().and_then(|f| std::fs::read(f).ok());
+        let Some(v) = saved.and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return };
+        let size = |k: &str| v[k].as_u64().map(|n| n.min(1000) as u16);
+        (self.side_width, self.list_height) = (size("side_width"), size("list_height"));
+        self.hide_side = v["hide_side"] == true;
+    }
+
+    fn save_layout(&self) {
+        let v = serde_json::json!({"side_width": self.side_width, "list_height": self.list_height, "hide_side": self.hide_side});
+        if let Some(f) = Self::layout_file() {
+            let _ = f.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(f, v.to_string());
+        }
+    }
+
+    /// Filters the list again, or for a text search, starts a new one.
+    fn requery(&mut self) {
+        let worktree = self.worktree();
+        let Some(Dialog::Pick(p)) = &mut self.dialog else { return };
+        if p.kind != PickKind::Text {
+            return p.filter();
+        }
+        let query = p.query.clone();
+        p.busy = query.trim().chars().count() > 1;
+        if !p.busy {
+            (p.items, p.shown) = (vec![], vec![]);
+            return;
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let found = repo::search(&worktree, &query, 500);
+            let _ = tx.send(Msg::Found(query, found));
+        });
     }
 
     pub fn short(&self, w: &Path) -> String {
@@ -580,6 +1304,20 @@ impl App {
 
     fn files_key(&mut self, k: KeyEvent) {
         let page = self.areas.files.height.max(2) as isize - 1;
+        if self.side == Side::Changes {
+            match k.code {
+                KeyCode::Up | KeyCode::Char('k') => self.review_step(|r, _| r.next_file(false)),
+                KeyCode::Down | KeyCode::Char('j') => self.review_step(|r, _| r.next_file(true)),
+                KeyCode::Char(' ') => self.toggle_seen(),
+                KeyCode::Enter | KeyCode::Tab => {
+                    self.reviewing = true;
+                    self.focus = Focus::Main;
+                }
+                KeyCode::Esc => self.show_chat(),
+                _ => {}
+            }
+            return;
+        }
         let t = self.tree();
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => t.move_by(-1),
@@ -605,7 +1343,20 @@ impl App {
 
     fn pane_key(&mut self, k: KeyEvent) {
         let page = self.areas.main.height.max(2) as isize - 1;
-        if self.file.is_some() {
+        if let Some(f) = &mut self.file {
+            let total = f.line_count();
+            if let (Some((_, end)), Some(by)) = (&mut f.marked, match k.code {
+                KeyCode::Up | KeyCode::Char('k') => Some(-1),
+                KeyCode::Down | KeyCode::Char('j') => Some(1),
+                _ => None,
+            }) {
+                *end = end.saturating_add_signed(by).clamp(1, total.max(1));
+                let line = *end;
+                if !f.drawn.contains(&line) {
+                    self.jump(line);
+                }
+                return;
+            }
             match k.code {
                 KeyCode::Up | KeyCode::Char('k') => self.scroll_file(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.scroll_file(1),
@@ -614,12 +1365,33 @@ impl App {
                 KeyCode::Home | KeyCode::Char('g') => self.scroll_file(isize::MIN),
                 KeyCode::End | KeyCode::Char('G') => self.scroll_file(isize::MAX),
                 KeyCode::Char('/') => self.find_file(),
+                KeyCode::Char('f') => self.dialog = Some(Dialog::Find(String::new())),
+                KeyCode::Char(c @ ('n' | 'N')) if self.find.is_empty() => self.next_change(c == 'n'),
+                KeyCode::Char('n') => self.find_next(true, None),
+                KeyCode::Char('N') => self.find_next(false, None),
                 KeyCode::Char('p') => self.toggle_source(),
+                KeyCode::Char('d') => self.toggle_changes(),
+                KeyCode::Char(c @ (']' | '[')) => self.next_changed_file(c == ']'),
+                KeyCode::Char('v') => {
+                    let line = f.drawn.get(f.drawn.len() / 4).copied();
+                    f.marked = line.map(|l| (l, l));
+                }
+                KeyCode::Enter if f.marked.is_some() => self.dialog = Some(Dialog::Comment(String::new())),
+                KeyCode::Backspace => self.back(),
                 KeyCode::Tab => self.focus = Focus::Files,
+                KeyCode::Esc if f.marked.is_some() || !self.find.is_empty() => {
+                    f.marked = None;
+                    self.find.clear();
+                }
+                // Back to the review if that's where you opened it.
+                KeyCode::Esc if self.reviewing => self.file = None,
                 KeyCode::Esc => self.show_chat(),
                 _ => {}
             }
             return;
+        }
+        if self.reviewing {
+            return self.review_key(k);
         }
         let Some(id) = self.selected.clone() else { return };
         match self.terms.get(&id) {
@@ -629,29 +1401,171 @@ impl App {
         }
     }
 
-    pub fn previewing(&self) -> bool {
-        !self.show_source && self.file.as_ref().is_some_and(FileView::has_preview)
+    /// Switches a Markdown file between preview and source.
+    fn toggle_source(&mut self) {
+        if self.file.as_ref().is_some_and(FileView::has_preview) {
+            self.set_mode(if self.mode() == Mode::Preview { Mode::Source } else { Mode::Preview });
+        }
     }
 
-    /// Switches between preview and source, keeping the same part of the file in view.
-    fn toggle_source(&mut self) {
-        let was_preview = self.previewing();
-        let Some(f) = self.file.as_mut().filter(|f| f.has_preview()) else { return };
-        self.show_source = !self.show_source;
-        f.scroll = if was_preview {
-            f.rows().get(f.scroll).map_or(0, |r| r.line - 1)
-        } else if f.scroll == 0 {
-            0
-        } else {
-            row_of_line(f.rows(), f.scroll + 1)
+    /// Selects the next block of changed lines in the open file, turning changes on.
+    fn next_change(&mut self, forward: bool) {
+        if self.mode() != Mode::Changes {
+            return self.toggle_changes();
+        }
+        let Some(f) = &mut self.file else { return };
+        let Some(d) = f.diff() else { return };
+        let rows = f.diff_rows();
+        let changed = |r: usize| matches!(rows[r].at, At::Item(_, i) if matches!(&d.items[i], Item::Line(l) if l.kind != diff::Kind::Same));
+        let starts: Vec<usize> = (0..rows.len()).filter(|r| changed(*r) && (*r == 0 || !changed(*r - 1))).collect();
+        let here = f.marked.map(|m| f.row_at(Mode::Changes, m.0.min(m.1)));
+        let to = match (forward, here) {
+            (true, None) => starts.iter().find(|s| **s >= f.scroll),
+            (true, Some(h)) => starts.iter().find(|s| **s > h),
+            (false, None) => starts.iter().rev().find(|s| **s < f.scroll),
+            (false, Some(h)) => starts.iter().rev().find(|s| **s < h),
         };
+        let Some(start) = to.copied() else { return self.say(if forward { "That was the last change." } else { "That was the first change." }) };
+        let end = (start..rows.len()).take_while(|r| changed(*r)).last().unwrap_or(start);
+        let line = (f.diff_line(start), f.diff_line(end));
+        f.marked = Some(line);
+        f.scroll = start.saturating_sub(self.areas.main.height as usize / 4);
+    }
+
+    fn next_changed_file(&mut self, forward: bool) {
+        let files = self.tree().changed();
+        let Some(f) = &self.file else { return };
+        let at = files.iter().position(|p| *p == f.path);
+        let to = match (at, forward) {
+            (Some(i), true) => files.get(i + 1),
+            (Some(i), false) => i.checked_sub(1).and_then(|i| files.get(i)),
+            (None, _) => files.first(),
+        };
+        match to.cloned() {
+            Some(p) => {
+                self.tree().reveal(&p);
+                self.open_file(p);
+            }
+            None => self.say(if forward { "That was the last changed file." } else { "That was the first changed file." }),
+        }
+    }
+
+    fn review_step(&mut self, step: impl FnOnce(&mut Review, &std::collections::HashSet<u64>)) {
+        self.reviewing = true;
+        self.file = None;
+        let (w, height) = (self.worktree(), self.areas.main.height as usize);
+        let r = self.reviews.entry(w).or_insert_with(Review::new);
+        step(r, &self.seen);
+        r.follow_cursor(height);
+    }
+
+    fn toggle_seen(&mut self) {
+        let w = self.worktree();
+        if let Some(r) = self.reviews.get_mut(&w) {
+            r.toggle_seen(&mut self.seen);
+            r.follow_cursor(self.areas.main.height as usize);
+            self.save_seen();
+        }
+    }
+
+    fn review_key(&mut self, k: KeyEvent) {
+        let page = self.areas.main.height.max(2) as isize - 1;
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.review_step(|r, _| r.move_by(-1)),
+            KeyCode::Down | KeyCode::Char('j') => self.review_step(|r, _| r.move_by(1)),
+            KeyCode::PageUp => self.review_step(|r, _| r.move_by(-page)),
+            KeyCode::PageDown => self.review_step(|r, _| r.move_by(page)),
+            KeyCode::Home | KeyCode::Char('g') => self.review_step(|r, _| r.move_to(0)),
+            KeyCode::End | KeyCode::Char('G') => self.review_step(|r, _| r.move_to(usize::MAX)),
+            KeyCode::Char('n') => self.review_step(|r, _| r.next_change(true)),
+            KeyCode::Char('N') => self.review_step(|r, _| r.next_change(false)),
+            KeyCode::Char(']') => self.review_step(|r, _| r.next_file(true)),
+            KeyCode::Char('[') => self.review_step(|r, _| r.next_file(false)),
+            KeyCode::Left => self.review_step(|r, seen| r.fold(true, seen)),
+            KeyCode::Right => self.review_step(|r, seen| r.fold(false, seen)),
+            KeyCode::Char('v') => self.review_step(|r, _| r.anchor = if r.anchor.is_some() { None } else { Some(r.cursor) }),
+            KeyCode::Char(' ') => self.toggle_seen(),
+            KeyCode::Char('x') | KeyCode::Delete => {
+                let mut gone = false;
+                self.review_step(|r, seen| gone = r.delete_note(seen));
+                if !gone {
+                    self.say("Move to a comment first, then x deletes it.");
+                }
+            }
+            KeyCode::Enter => {
+                if self.review().draft().is_some() {
+                    self.dialog = Some(Dialog::Comment(String::new()));
+                } else {
+                    self.say("Move to a line of code to comment on it.");
+                }
+            }
+            KeyCode::Char('o') => self.open_from_review(),
+            KeyCode::Char('u') => {
+                let other = if self.review().scope == Scope::Branch { Scope::Uncommitted } else { Scope::Branch };
+                self.press(Button::Scope(other));
+            }
+            KeyCode::Char('S') => self.hand_over_notes(),
+            KeyCode::Char('/') => self.find_file(),
+            KeyCode::Tab => self.focus = Focus::Files,
+            KeyCode::Esc if self.review().anchor.is_some() => self.review().anchor = None,
+            KeyCode::Esc => self.show_chat(),
+            _ => {}
+        }
+    }
+
+    /// Opens the file under the cursor, at the same line.
+    fn open_from_review(&mut self) {
+        let w = self.worktree();
+        let r = self.review();
+        let Some(f) = r.file().map(|f| &r.files[f]) else { return };
+        if f.what == diff::What::Deleted {
+            return self.say("This file has been deleted.");
+        }
+        let path = w.join(&f.path);
+        let line = r.draft().filter(|d| !d.removed).map(|d| d.from);
+        self.visit(path, line);
+    }
+
+    /// Puts every comment from the review in the chat, for you to send.
+    fn hand_over_notes(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
+        let w = self.worktree();
+        if self.review().notes.is_empty() {
+            return self.say("There are no comments yet. Enter adds one.");
+        }
+        if self.is_elsewhere(&id) {
+            return self.say("This session is open in another terminal, so the comments have nowhere to go.");
+        }
+        let notes = match self.reviews.get_mut(&w) {
+            Some(r) => r.take_notes(&self.seen),
+            None => return,
+        };
+        let text: String = notes.iter().map(|n| self.comment_text(&id, &w, n)).collect();
+        self.show_chat();
+        if !self.terms.contains_key(&id) {
+            self.open_session();
+        }
+        self.queued.push((id, text));
+        self.send_queued();
+        self.say(if self.queued.is_empty() {
+            "Your comments are in the chat. Press Enter to send them."
+        } else {
+            "Your comments will appear in the chat as soon as Claude can take them."
+        });
+    }
+
+    fn comment_text(&self, id: &str, worktree: &Path, n: &Note) -> String {
+        // Counted from the folder Claude is in, so it finds the right copy of the file.
+        let full = worktree.join(&n.path);
+        let cwd = self.live.get(id).map_or(worktree, |l| l.cwd.as_path());
+        format!("{} {} (\"{}\"): {}\n", full.strip_prefix(cwd).unwrap_or(&full).display(), n.lines(), n.quote, n.text)
     }
 
     fn scroll_file(&mut self, by: isize) {
         let height = self.areas.main.height as usize;
-        let preview = self.previewing();
+        let mode = self.mode();
         if let Some(f) = &mut self.file {
-            let lines = f.height(preview);
+            let lines = f.height(mode);
             // Leaves half a screen spare, since long source lines wrap.
             f.scroll = f.scroll.saturating_add_signed(by).min(lines.saturating_sub(height / 2));
         }
@@ -669,29 +1583,103 @@ impl App {
                 KeyCode::Char('n') => self.dialog = None,
                 _ => {}
             },
-            Some(Dialog::NewSession { name, worktree }) => match k.code {
-                KeyCode::Tab => *worktree = !*worktree,
-                KeyCode::Backspace => {
-                    name.pop();
-                }
-                KeyCode::Char(c) if !ctrl => name.push(c),
+            Some(Dialog::New(n)) => match k.code {
                 KeyCode::Enter => {
-                    let (name, worktree) = (name.trim().to_string(), *worktree);
+                    if let Some(Dialog::New(n)) = self.dialog.take() {
+                        self.new_session(n);
+                    }
+                }
+                KeyCode::Tab | KeyCode::Down => n.field = n.field.step(1),
+                KeyCode::BackTab | KeyCode::Up => n.field = n.field.step(Field::ALL.len() - 1),
+                KeyCode::Left => n.change(false),
+                KeyCode::Right => n.change(true),
+                KeyCode::Backspace if n.field == Field::Ticket => {
+                    n.ticket.pop();
+                    n.ticket_changed(&self.worktrees);
+                }
+                KeyCode::Backspace if n.field == Field::Description => {
+                    n.description.pop();
+                }
+                KeyCode::Char(c) if n.field == Field::Description && !ctrl => n.description.push(c),
+                // Typing a number anywhere else means the ticket.
+                KeyCode::Char(c) if c.is_ascii_digit() && n.ticket.len() < 7 => {
+                    n.field = Field::Ticket;
+                    n.ticket.push(c);
+                    n.ticket_changed(&self.worktrees);
+                }
+                KeyCode::Char(' ') => n.change(true),
+                _ => {}
+            },
+            Some(Dialog::Comment(t)) => match k.code {
+                KeyCode::Enter if t.trim().is_empty() => self.dialog = None,
+                KeyCode::Enter => {
+                    let note = t.trim().to_string();
                     self.dialog = None;
-                    self.new_session(&name, worktree);
+                    self.comment(&note);
+                }
+                KeyCode::Backspace => {
+                    t.pop();
+                }
+                KeyCode::Char(c) if !ctrl => t.push(c),
+                _ => {}
+            },
+            Some(Dialog::Find(t)) => match k.code {
+                KeyCode::Enter => self.dialog = None,
+                KeyCode::Backspace | KeyCode::Char(_) if !ctrl => {
+                    match k.code {
+                        KeyCode::Char(c) => t.push(c),
+                        _ => drop(t.pop()),
+                    }
+                    self.find = t.clone();
+                    let here = self.file.as_ref().and_then(|f| f.marked.map(|m| m.1).or(f.drawn.first().copied()));
+                    self.toast = None;
+                    self.find_next(true, Some(here.unwrap_or(1)));
                 }
                 _ => {}
             },
+            Some(Dialog::Help) => self.dialog = None,
+            Some(Dialog::Tidy(t)) => {
+                let Some(items) = t.items.as_mut().filter(|_| !t.removing) else { return };
+                let removable = |c: &Candidate| !matches!(c.state, State::Keep(_));
+                if t.confirming {
+                    match k.code {
+                        KeyCode::Char('y') => {
+                            let paths: Vec<PathBuf> = items.iter().filter(|c| c.picked).map(|c| c.path.clone()).collect();
+                            t.removing = true;
+                            let (tx, root) = (self.tx.clone(), self.root.clone());
+                            std::thread::spawn(move || {
+                                let (gone, problems) = tidy::remove(&root, &paths);
+                                let _ = tx.send(Msg::Tidied(gone, problems));
+                            });
+                        }
+                        KeyCode::Char('n') => t.confirming = false,
+                        _ => {}
+                    }
+                    return;
+                }
+                match k.code {
+                    KeyCode::Up | KeyCode::Char('k') => t.selected = t.selected.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => t.selected = (t.selected + 1).min(items.len().saturating_sub(1)),
+                    KeyCode::Char(' ') => {
+                        if let Some(c) = items.get_mut(t.selected).filter(|c| removable(c)) {
+                            c.picked = !c.picked;
+                        }
+                    }
+                    KeyCode::Char('m') => items.iter_mut().filter(|c| c.state == State::Merged).for_each(|c| c.picked = true),
+                    KeyCode::Enter => t.confirming = items.iter().any(|c| c.picked),
+                    _ => {}
+                }
+            }
             Some(Dialog::Pick(p)) => match k.code {
                 KeyCode::Up => p.selected = p.selected.saturating_sub(1),
                 KeyCode::Down => p.selected = (p.selected + 1).min(p.shown.len().saturating_sub(1)),
                 KeyCode::Backspace => {
                     p.query.pop();
-                    p.filter();
+                    self.requery();
                 }
                 KeyCode::Char(c) if !ctrl => {
                     p.query.push(c);
-                    p.filter();
+                    self.requery();
                 }
                 KeyCode::Enter => {
                     let Some((label, value)) = p.shown.get(p.selected).map(|i| p.items[*i].clone()) else { return };
@@ -699,9 +1687,13 @@ impl App {
                     match p.kind {
                         PickKind::File => {
                             let path = self.worktree().join(label);
-                            self.tree().reveal(&path);
-                            self.focus = Focus::Main;
-                            self.open_file(path);
+                            self.visit(path, None);
+                        }
+                        PickKind::Text => {
+                            let Some((path, line)) = label.rsplit_once(':') else { return };
+                            let path = self.worktree().join(path);
+                            self.find = p.query.clone();
+                            self.visit(path, line.parse().ok());
                         }
                         PickKind::Session => self.select(value, true),
                         PickKind::Worktree => {
@@ -726,8 +1718,18 @@ impl App {
             return;
         }
         let at = (m.column, m.row).into();
-        let Areas { sessions, files, main } = self.areas;
+        let Areas { sessions, files, main, divider, split } = self.areas;
         let click = m.kind == MouseEventKind::Down(MouseButton::Left);
+        if self.dragging(m) {
+            return;
+        }
+        if click && let Some((_, b)) = self.buttons.iter().find(|(r, _)| r.contains(at)) {
+            return self.press(*b);
+        }
+        if click && (divider.contains(at) || split.contains(at)) {
+            self.drag = Some(if divider.contains(at) { Drag::Side } else { Drag::Split });
+            return;
+        }
         let wheel = match m.kind {
             MouseEventKind::ScrollUp => -3,
             MouseEventKind::ScrollDown => 3,
@@ -739,6 +1741,13 @@ impl App {
             }
             let max = self.sessions.len().saturating_sub(sessions.height as usize);
             self.session_scroll = self.session_scroll.saturating_add_signed(wheel).min(max);
+        } else if files.contains(at) && self.side == Side::Changes {
+            if click && let Some(Some(f)) = self.change_list.get((m.row - files.y) as usize).copied() {
+                self.focus = Focus::Main;
+                self.review_step(|r, _| r.show_file(f));
+                self.review().show_file(f);
+            }
+            self.list_scroll = self.list_scroll.saturating_add_signed(wheel);
         } else if files.contains(at) {
             let t = self.tree();
             if click {
@@ -761,18 +1770,111 @@ impl App {
             if click {
                 self.focus = Focus::Main;
             }
-            if self.file.is_some() {
+            let (x, y) = (m.column - main.x, m.row - main.y);
+            if let Some(f) = &mut self.file {
+                if click && let Some(line) = f.drawn.get(y as usize).copied() {
+                    f.marked = None;
+                    self.drag = Some(Drag::File { from: (x, y), line });
+                }
                 self.scroll_file(wheel);
-            } else if let Some(t) = self.selected.as_ref().and_then(|id| self.terms.get(id)) {
+            } else if self.reviewing {
+                let r = self.review();
+                let row = r.scroll + y as usize;
+                if wheel != 0 {
+                    r.scroll_by(wheel, main.height as usize);
+                } else if click && row < r.rows().len() {
+                    r.anchor = None;
+                    r.move_to(row);
+                    self.drag = Some(Drag::Review { from: (x, y), row });
+                }
+            } else if !(click && self.follow_at(x, y))
+                && let Some(t) = self.selected.as_ref().and_then(|id| self.terms.get(id))
+            {
                 t.mouse(m, main);
             }
         }
+    }
+
+    /// Follows the link or path at a place in the main pane.
+    fn follow_at(&mut self, x: u16, y: u16) -> bool {
+        let link = self.file.as_ref().and_then(|f| f.links.iter().find(|(row, cols, _)| *row == y && cols.contains(&x)));
+        if let Some((.., to)) = link {
+            let to = to.clone();
+            if !self.follow(&to) {
+                self.say(format!("Can't find {to}"));
+            }
+            return true;
+        }
+        let Some(t) = self.main_text.get(y as usize).and_then(|row| paths::at(row, x as usize)) else { return false };
+        let text = t.line.map_or(t.text.clone(), |l| format!("{}:{l}", t.text));
+        self.follow(&text)
+    }
+
+    /// Carries on with whatever the mouse button is holding. True if that used the event.
+    fn dragging(&mut self, m: MouseEvent) -> bool {
+        let Some(drag) = self.drag else { return false };
+        let main = self.areas.main;
+        let up = matches!(m.kind, MouseEventKind::Up(_));
+        if !up && !matches!(m.kind, MouseEventKind::Drag(_)) {
+            // The button was let go somewhere we couldn't see.
+            self.drag = None;
+            return false;
+        }
+        match drag {
+            Drag::Side => self.side_width = Some(m.column),
+            Drag::Split => self.list_height = Some(m.row.saturating_sub(self.areas.sessions.y + 1)),
+            Drag::Review { from, row } => {
+                let y = m.row.clamp(main.y, main.bottom().max(1) - 1) - main.y;
+                let r = self.review();
+                if y != from.1 || r.anchor.is_some() {
+                    r.anchor = Some(row);
+                    r.move_to(r.scroll + y as usize);
+                } else if up && let Some(At::Head(_)) = r.rows().get(row).map(|r| r.at) {
+                    let folded = r.rows().get(row + 1).is_none_or(|n| matches!(n.at, At::Head(_)));
+                    let scroll = r.scroll;
+                    self.review_step(|r, seen| r.fold(!folded, seen));
+                    self.review().scroll = scroll;
+                }
+            }
+            Drag::File { from, line } => {
+                let y = m.row.clamp(main.y, main.bottom().max(1) - 1) - main.y;
+                let moved = y != from.1;
+                if let Some(f) = &mut self.file {
+                    let end = f.drawn.get(y as usize).or(f.drawn.last()).copied().unwrap_or(line);
+                    if moved || f.marked.is_some() {
+                        f.marked = Some((line, end));
+                    }
+                }
+                if up && self.file.as_ref().is_some_and(|f| f.marked.is_none()) {
+                    // A click, not a drag. The left edge selects, anywhere else follows links.
+                    let numbers = match self.mode() {
+                        Mode::Preview => 2,
+                        Mode::Source => 5,
+                        Mode::Changes => DIFF_GUTTER,
+                    };
+                    if from.0 < numbers {
+                        if let Some(f) = &mut self.file {
+                            f.marked = Some((line, line));
+                        }
+                    } else {
+                        self.follow_at(from.0, from.1);
+                    }
+                }
+            }
+        }
+        if up {
+            self.drag = None;
+            if matches!(drag, Drag::Side | Drag::Split) {
+                self.save_layout();
+            }
+        }
+        true
     }
 }
 
 impl Picker {
     fn new(kind: PickKind, items: Vec<(String, String)>) -> Self {
-        let mut p = Self { kind, query: String::new(), items, shown: vec![], selected: 0 };
+        let mut p = Self { kind, query: String::new(), items, shown: vec![], selected: 0, busy: false };
         p.filter();
         p
     }
@@ -840,6 +1942,33 @@ fn spawn_change_watcher(tx: Sender<Msg>) -> Sender<PathBuf> {
         }
     });
     watch
+}
+
+/// Compares worktrees when asked. Answers twice: at once in plain text, then with colours.
+fn spawn_differ(tx: Sender<Msg>) -> Sender<(PathBuf, Scope)> {
+    let (ask, rx) = channel::<(PathBuf, Scope)>();
+    std::thread::spawn(move || {
+        let mut last: Option<(PathBuf, Scope, u64)> = None;
+        let mut before: Vec<FileDiff> = vec![];
+        while let Ok(mut want) = rx.recv() {
+            while let Ok(newer) = rx.try_recv() {
+                want = newer;
+            }
+            let (dir, scope) = want;
+            let known = last.as_ref().filter(|(d, s, _)| *d == dir && *s == scope).map(|(.., n)| *n);
+            let Ok(Some((seal, mut files))) = diff::all(&dir, scope, known) else { continue };
+            last = Some((dir.clone(), scope, seal));
+            if before.is_empty() || known.is_none() {
+                let _ = tx.send(Msg::Diffs(dir.clone(), scope, files.clone()));
+            }
+            diff::colour_all(&dir, scope, &mut files, &before);
+            before = files.clone();
+            if tx.send(Msg::Diffs(dir, scope, files)).is_err() {
+                return;
+            }
+        }
+    });
+    ask
 }
 
 pub fn now() -> i64 {
