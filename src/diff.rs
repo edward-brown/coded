@@ -12,12 +12,14 @@ pub enum Scope {
     Branch,
     /// Only what isn't committed yet.
     Uncommitted,
+    /// Only what's new since you last looked at a pull request.
+    SinceLooked,
 }
 
 impl Scope {
     fn base(self, dir: &Path) -> String {
         match self {
-            Scope::Branch => repo::base(dir),
+            Scope::Branch | Scope::SinceLooked => repo::base(dir),
             Scope::Uncommitted => "HEAD".into(),
         }
     }
@@ -110,13 +112,15 @@ impl FileDiff {
     }
 
     /// Adds syntax colours, taken from the whole file so strings and comments come out right.
-    fn colour(&mut self, dir: &Path, base: &str) {
+    /// The new text is on disk, or in the commit `to`.
+    fn colour(&mut self, dir: &Path, base: &str, to: Option<&str>) {
         let full = dir.join(&self.path);
-        let new = viewer::read(&full).map(|t| viewer::colour(&full, &t)).unwrap_or_default();
+        let new = match to {
+            None => viewer::read(&full).map(|t| viewer::colour(&full, &t)).unwrap_or_default(),
+            Some(to) => viewer::colour(&full, &text_at(dir, to, &self.path)),
+        };
         let old = if self.removed > 0 {
-            let spec = format!("{base}:{}", self.path.to_string_lossy());
-            let text = git(dir, &["show", &spec]).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-            viewer::colour(&full, text.strip_prefix('\u{feff}').unwrap_or(&text))
+            viewer::colour(&full, &text_at(dir, base, &self.path))
         } else {
             vec![]
         };
@@ -131,9 +135,21 @@ impl FileDiff {
     }
 }
 
+fn text_at(dir: &Path, commit: &str, path: &Path) -> String {
+    let text = git(dir, &["show", &format!("{commit}:{}", path.to_string_lossy())]).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
+}
+
 fn run(dir: &Path, base: &str, context: usize, path: Option<&str>) -> Result<Vec<u8>> {
+    run_between(dir, &[base], context, path)
+}
+
+fn run_between(dir: &Path, commits: &[&str], context: usize, path: Option<&str>) -> Result<Vec<u8>> {
     let context = format!("-U{context}");
-    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", &context, base, "--"];
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", &context];
+    args.extend(commits);
+    args.push("--");
     args.extend(path);
     git(dir, &args)
 }
@@ -182,7 +198,21 @@ pub fn all(dir: &Path, scope: Scope, last: Option<u64>) -> Result<Option<(u64, V
 
 /// Colours every file. Ones that haven't changed since `before` keep the colours they had.
 pub fn colour_all(dir: &Path, scope: Scope, files: &mut [FileDiff], before: &[FileDiff]) {
-    let base = scope.base(dir);
+    colour_with(dir, &scope.base(dir), None, files, before);
+}
+
+/// The changes from one commit to another, in plain text.
+pub fn between(dir: &Path, from: &str, to: &str) -> Result<Vec<FileDiff>> {
+    let mut files = parse(&String::from_utf8_lossy(&run_between(dir, &[from, to], 3, None)?));
+    files.sort_by(|a, b| a.path.parent().cmp(&b.path.parent()).then(a.path.cmp(&b.path)));
+    Ok(files)
+}
+
+pub fn colour_between(dir: &Path, from: &str, to: &str, files: &mut [FileDiff]) {
+    colour_with(dir, from, Some(to), files, &[]);
+}
+
+fn colour_with(dir: &Path, base: &str, to: Option<&str>, files: &mut [FileDiff], before: &[FileDiff]) {
     let mut left: Vec<&mut FileDiff> = Vec::new();
     for f in files.iter_mut().filter(|f| !f.items.is_empty()) {
         let same = |b: &&FileDiff| b.path == f.path && b.id == f.id && b.items.len() == f.items.len() && b.lines().zip(f.lines()).all(|(x, y)| x.plain() == y.plain());
@@ -200,8 +230,7 @@ pub fn colour_all(dir: &Path, scope: Scope, files: &mut [FileDiff], before: &[Fi
     let share = left.len().div_ceil(threads).max(1);
     std::thread::scope(|s| {
         for part in left.chunks_mut(share) {
-            let base = &base;
-            s.spawn(move || part.iter_mut().for_each(|f| f.colour(dir, base)));
+            s.spawn(move || part.iter_mut().for_each(|f| f.colour(dir, base, to)));
         }
     });
 }
@@ -216,7 +245,7 @@ pub fn one(dir: &Path, file: &Path) -> Option<FileDiff> {
     } else {
         parse(&String::from_utf8_lossy(&run(dir, &base, 1_000_000, Some(name)).ok()?)).pop()?
     };
-    f.colour(dir, &base);
+    f.colour(dir, &base, None);
     Some(f)
 }
 

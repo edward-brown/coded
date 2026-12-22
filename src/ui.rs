@@ -1,4 +1,6 @@
 //! Drawing. Nothing here changes what the app does, apart from noting where things are.
+mod prs;
+
 use crate::app::{App, Areas, Button, DIFF_GUTTER, Dialog, Field, FileView, Focus, Mode, PickKind, Place, Side};
 use crate::diff::{self, DiffLine, Item, Scope};
 use crate::naming::Kind;
@@ -7,7 +9,7 @@ use crate::review::{At, Row};
 use crate::sessions::Session;
 use crate::sessions::Status;
 use crate::tidy::State;
-use crate::viewer::TEXT;
+use crate::viewer::{TEXT, clean};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -36,7 +38,7 @@ const ADDED: Color = rgb(0x1d3226);
 const REMOVED: Color = rgb(0x3a2325);
 const AMBER: Color = rgb(0xf2b866);
 
-// Kept apart from the status colours: amber is "your turn" and blue is "working".
+// Kept apart from the status colours: amber is "asking" and blue is "working".
 const RESEARCH: Color = rgb(0xc9a6f5);
 const PLAN: Color = rgb(0x5fd7e0);
 const IMPLEMENT: Color = rgb(0xff9fb2);
@@ -155,20 +157,25 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     // Sessions take what they need, up to a third of the height.
     let rows = match app.list_height {
         Some(h) => h.clamp(1, body.height.saturating_sub(6).max(1)),
+        None if app.prs.on => prs::list_height(app).clamp(1, (body.height * 2 / 5).max(3)),
         None => (app.sessions.len() as u16).clamp(1, (body.height / 3).max(3)),
     };
     let sessions = Rect { y: left.y + 1, height: rows, ..left };
     let files = Rect { y: sessions.bottom() + 2, height: body.bottom().saturating_sub(sessions.bottom() + 2), ..left };
-    let main = Rect { y: right.y + 2, height: right.height - 2, x: right.x + 1, width: right.width - 1 };
+    let pane = Rect { y: right.y + 2, height: right.height - 2, x: right.x + 1, width: right.width - 1 };
+    // A pull request's changes have their own heading under its name.
+    let sub = if app.prs.on && app.reviewing && app.file.is_none() { 1 } else { 0 };
+    let main = Rect { y: pane.y + sub, height: pane.height - sub, ..pane };
     let split = Rect { y: files.y - 1, height: 1, ..files };
     app.buttons.clear();
     app.areas = Areas { sessions, files, main, divider, split };
     for t in app.terms.values_mut() {
-        t.resize(main.height, main.width);
+        t.resize(pane.height, pane.width);
     }
 
     if !app.hide_side {
-        draw_sessions(app, buf, Rect { height: rows + 1, ..left });
+        let list = Rect { height: rows + 1, ..left };
+        if app.prs.on { prs::draw_list(app, buf, list) } else { draw_sessions(app, buf, list) }
         fill(buf, Rect { y: files.y - 1, height: files.height + 1, ..files }, PANEL);
         draw_side_tabs(app, buf, inset(split, 1));
         match app.side {
@@ -180,11 +187,17 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
         buf[(x, right.y + 1)].set_symbol("─").set_fg(LINE);
     }
     let title = inset(Rect { height: 1, ..right }, 1);
+    if app.prs.on && app.file.is_none() {
+        prs::draw_title(app, buf, title);
+    }
     let mut cursor = if app.file.is_some() {
         draw_file(app, buf, title, main);
         None
     } else if app.reviewing {
-        draw_review(app, buf, title, main);
+        draw_review(app, buf, if sub > 0 { inset(Rect { height: 1, ..pane }, 1) } else { title }, main);
+        None
+    } else if app.on_overview() || (app.prs.on && app.prs.current().is_none()) {
+        prs::draw_overview(app, buf, main);
         None
     } else {
         draw_chat(app, buf, title, main)
@@ -242,17 +255,23 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     let x = put(buf, area, x, 0, &app.repo_name, fg(DIM));
     let w = app.worktree();
     let mut place = app.short(&w);
-    if !app.branch().is_empty() {
+    if app.prs.on {
+        place = app.prs.current().map_or("Azure DevOps".into(), |p| format!("Azure DevOps  {} into {}", p.source, p.target));
+    } else if !app.branch().is_empty() {
         place = format!("{place}  {}", app.branch());
     }
     put_right(buf, area, 0, &fit_left(&place, area.width.saturating_sub(x + 2)), fg(TEAL));
 }
 
-fn look(s: Status) -> (&'static str, &'static str, Color) {
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// The mark in the list, and the words above the chat. Only the states worth noticing have a mark.
+fn look(s: Status, frame: usize) -> (&'static str, &'static str, Color) {
     match s {
-        Status::Working => ("●", "working", BLUE),
-        Status::YourTurn => ("◆", "your turn", AMBER),
-        Status::Idle => ("○", "not running", DIM),
+        Status::Working => (SPINNER[frame % SPINNER.len()], "working", BLUE),
+        Status::Asking => ("?", "asking you something", AMBER),
+        Status::Ready => ("", "", DIM),
+        Status::Closed => ("", "not running", DIM),
     }
 }
 
@@ -265,12 +284,21 @@ fn age(secs: i64) -> String {
     }
 }
 
+/// "2h ago", or "just now".
+pub fn ago(when: i64) -> String {
+    match age(crate::app::now() - when) {
+        a if a == "now" => "just now".into(),
+        a => a + " ago",
+    }
+}
+
 fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
     let head = inset(area, 1);
-    put(buf, head, 0, 0, "Sessions", fg(DIM));
-    let turns = app.sessions.iter().filter(|s| app.status(&s.id) == Status::YourTurn).count();
-    if turns > 0 {
-        put_right(buf, head, 0, &format!("◆ {turns} your turn"), fg(AMBER));
+    let end = prs::draw_switch(app, buf, head);
+    let asking = app.sessions.iter().filter(|s| app.status(&s.id) == Status::Asking).count();
+    let asking = if asking > 0 { format!("? {asking} asking") } else { String::new() };
+    if end + 2 + width(&asking) <= head.width {
+        put_right(buf, head, 0, &asking, fg(AMBER));
     }
     if app.sessions.is_empty() {
         let text = if app.archived_count > 0 {
@@ -291,10 +319,10 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
             fill(buf, line, if app.file.is_some() { FAINT_SELECTED } else { SELECTED });
         }
         let line = inset(line, 1);
-        let (glyph, _, colour) = look(app.status(&s.id));
+        let (glyph, _, colour) = look(app.status(&s.id), app.frame);
         let number = if i < 9 { (i + 1).to_string() } else { " ".into() };
         put(buf, line, 0, 0, &number, fg(FAINT));
-        put(buf, line, 2, 0, glyph, fg(colour));
+        put(buf, line, 2, 0, glyph, fg(colour).add_modifier(Modifier::BOLD));
         let age = age(now - s.last_active);
         let mut style = fg(name_colour(s));
         if on {
@@ -323,9 +351,14 @@ fn draw_side_tabs(app: &mut App, buf: &mut Buffer, area: Rect) {
         Some(r) => r.files.len(),
         None => app.tree().changed().len(),
     };
-    let changes = if count > 0 { format!("Changes {count}") } else { "Changes".into() };
+    let word = if app.prs.on { "Changed" } else { "Changes" };
+    let changes = if count > 0 { format!("{word} {count}") } else { word.into() };
+    let mut tabs = [(if app.prs.on { "All files" } else { "Files" }, Side::Files), (changes.as_str(), Side::Changes)];
+    if app.prs.on {
+        tabs.reverse();
+    }
     let mut x = 0;
-    for (text, side) in [("Files", Side::Files), (changes.as_str(), Side::Changes)] {
+    for (text, side) in tabs {
         let on = app.side == side;
         let style = if on { fg(WHITE).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { fg(DIM) };
         let style = if on && focused { style.fg(TEAL) } else { style };
@@ -346,6 +379,11 @@ fn draw_side_tabs(app: &mut App, buf: &mut Buffer, area: Rect) {
 
 /// The changed files, under the folder each one is in.
 fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
+    if app.prs.on && app.prs.current().is_none() {
+        app.change_list.clear();
+        return;
+    }
+    let problem = app.prs.files_problem.as_ref().is_some_and(|(id, _)| Some(*id) == app.prs.selected);
     let (reviewing, seen) = (app.reviewing && app.file.is_none(), app.seen.clone());
     let r = app.review();
     let current = r.file().filter(|_| reviewing);
@@ -360,10 +398,11 @@ fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
         rows.push(Ok(i));
     }
     if rows.is_empty() {
-        let text = if r.loaded { "Nothing has changed." } else { "Comparing" };
+        let text = if r.loaded { "Nothing has changed." } else if problem { "Couldn't compare them." } else { "Comparing" };
         put(buf, inset(area, 1), 0, 0, text, fg(FAINT));
     }
-    let files: Vec<_> = r.files.iter().map(|f| (f.path.clone(), f.what, f.added, f.removed, seen.contains(&f.id))).collect();
+    let open = |f: &diff::FileDiff| r.threads.iter().filter(|t| t.open && t.file.as_ref() == Some(&f.path)).count();
+    let files: Vec<_> = r.files.iter().map(|f| (f.path.clone(), f.what, f.added, f.removed, seen.contains(&f.id), open(f))).collect();
     let height = area.height as usize;
     // Follow the file being read.
     let at = current.and_then(|c| rows.iter().position(|r| *r == Ok(c)));
@@ -387,7 +426,7 @@ fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
             fill(buf, line, SELECTED);
         }
         let line = inset(line, 1);
-        let (path, what, added, removed, seen) = &files[i];
+        let (path, what, added, removed, seen, open) = &files[i];
         if *seen {
             put(buf, line, 0, 0, "✓", fg(GREEN));
         }
@@ -399,7 +438,10 @@ fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
         };
         let counts = width(&plus) + width(&minus);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        put(buf, line, 2, 0, &fit(&name, line.width.saturating_sub(counts + 3)), fg(if *seen { DIM } else { colour }));
+        let open = if *open > 0 { format!("{open} open  ") } else { String::new() };
+        let room = line.width.saturating_sub(counts + width(&open) + 3);
+        put(buf, line, 2, 0, &fit(&name, room), fg(if *seen { DIM } else { colour }));
+        put(buf, line, line.width.saturating_sub(counts + width(&open)), 0, &open, fg(AMBER));
         let x = put(buf, line, line.width.saturating_sub(counts), 0, &plus, fg(GREEN));
         put(buf, line, x, 0, &minus, fg(RED));
     }
@@ -447,13 +489,16 @@ fn draw_changes(f: &mut FileView, buf: &mut Buffer, area: Rect) {
 fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     let seen = app.seen.clone();
     let focused = app.focus == Focus::Main;
+    let on_pr = app.prs.on;
+    let problem = app.prs.files_problem.clone().filter(|(id, _)| on_pr && Some(*id) == app.prs.selected).map(|(_, e)| e);
+    let newer = app.prs.current().and_then(|p| app.prs.since(p)).is_some();
     let r = app.review();
     r.lay_out(area.width.saturating_sub(DIFF_GUTTER) as usize, &seen);
-    let x = put(buf, title, 0, 0, "Changes", fg(WHITE).add_modifier(Modifier::BOLD));
+    let x = if on_pr { 0 } else { put(buf, title, 0, 0, "Changes", fg(WHITE).add_modifier(Modifier::BOLD)) + 2 };
     let (added, removed) = r.files.iter().fold((0, 0), |(a, d), f| (a + f.added, d + f.removed));
     let files = if r.files.len() == 1 { "1 file".into() } else { format!("{} files", r.files.len()) };
     if r.loaded && !r.files.is_empty() {
-        let x = put(buf, title, x + 2, 0, &files, fg(DIM));
+        let x = put(buf, title, x, 0, &files, fg(DIM));
         let x = put(buf, title, x + 2, 0, &format!("+{added}"), fg(GREEN));
         if removed > 0 {
             put(buf, title, x + 1, 0, &format!("-{removed}"), fg(RED));
@@ -461,11 +506,17 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     }
     if r.files.is_empty() {
         let text = match (r.loaded, r.scope) {
-            (false, _) => "Comparing",
+            (false, _) if problem.is_none() => "Comparing",
+            _ if problem.is_some() => "",
+            (_, Scope::Branch) if on_pr => "This pull request changes nothing.",
+            (_, Scope::SinceLooked) => "Nothing has changed since you last looked.",
             (_, Scope::Branch) => "This worktree has no changes.",
             (_, Scope::Uncommitted) => "Everything is committed.",
         };
         put(buf, area, 1, 1, text, fg(DIM));
+        for (y, l) in crate::review::words(problem.as_deref().unwrap_or(""), area.width as usize - 2).iter().enumerate() {
+            put(buf, area, 1, 1 + y as u16, l, fg(AMBER));
+        }
     }
     let picked = r.selection();
     for (y, row) in r.rows().iter().enumerate().skip(r.scroll).take(area.height as usize) {
@@ -507,19 +558,37 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
                 Item::Skipped(n) => faint(buf, &format!("{n} unchanged lines")),
                 Item::Line(l) => draw_diff_row(buf, line, l, row, lit),
             },
+            At::Thread(_, t) => {
+                if lit {
+                    fill(buf, line, SELECTED);
+                }
+                let open = r.threads[t].open;
+                let x = put(buf, line, DIFF_GUTTER - 2, 0, "┃ ", fg(if open { TEAL } else { LINE }));
+                let start = y == 0 || r.rows()[y - 1].at != row.at;
+                let tail = if !start { "" } else if open { "open" } else { "resolved" };
+                let colour = if !open || row.first { DIM } else { TEXT };
+                for (_, text) in &row.text {
+                    put(buf, line, x, 0, &fit(text, line.width.saturating_sub(x + width(tail) + 3)), fg(colour));
+                }
+                put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(if open { TEAL } else { DIM }));
+            }
             At::Note(_, n) => {
                 if lit {
                     fill(buf, line, SELECTED);
                 }
                 let x = put(buf, line, DIFF_GUTTER - 2, 0, "┃ ", fg(AMBER));
-                let tail = if lit { "x deletes" } else { "not sent" };
+                let tail = if lit { "x deletes" } else if on_pr { "not posted" } else { "not sent" };
                 put(buf, line, x, 0, &fit(&r.notes[n].text, line.width.saturating_sub(x + width(tail) + 3)), fg(WHITE));
                 put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(AMBER));
             }
         }
     }
     let scope = r.scope;
-    let scopes = [("All on branch", Scope::Branch), ("Not committed", Scope::Uncommitted)];
+    let scopes = match (on_pr, newer) {
+        (true, false) => return,
+        (true, true) => [("Everything", Scope::Branch), ("Since you last looked", Scope::SinceLooked)],
+        _ => [("All on branch", Scope::Branch), ("Not committed", Scope::Uncommitted)],
+    };
     segments(buf, title, &scopes.map(|(t, s)| (t, s == scope, Button::Scope(s))), &mut app.buttons);
 }
 
@@ -666,11 +735,17 @@ fn draw_preview(f: &mut FileView, buf: &mut Buffer, area: Rect) {
 
 fn draw_chat(app: &App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Position> {
     let Some(s) = app.current() else {
+        if app.prs.on {
+            prs::draw_no_session(app, buf, area);
+            return None;
+        }
         put(buf, area, 1, 1, "Ctrl-G n starts a session.", fg(DIM));
         return None;
     };
-    let (_, state, colour) = look(app.status(&s.id));
-    let x = put(buf, title, 0, 0, &fit_name(s, title.width.saturating_sub(14)), fg(if s.kind.is_some() { name_colour(s) } else { WHITE }).add_modifier(Modifier::BOLD));
+    let (_, state, colour) = look(app.status(&s.id), app.frame);
+    // A pull request's own title and tabs are there already.
+    let title = if app.prs.on { Rect { width: 0, ..title } } else { title };
+    let x = put(buf, title, 0, 0, &fit_name(s, title.width.saturating_sub(width(state) + 2)), fg(if s.kind.is_some() { name_colour(s) } else { WHITE }).add_modifier(Modifier::BOLD));
     if x + width(state) < title.width {
         put_right(buf, title, 0, state, fg(colour));
     }
@@ -712,6 +787,8 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("c", "chat"),
         ("e", "files"),
         ("d", "changes"),
+        ("o", "overview"),
+        ("r", if app.prs.on { "sessions" } else { "pull requests" }),
         ("/", "find file"),
         ("f", "find text"),
         ("b", if app.hide_side { "show side" } else { "hide side" }),
@@ -723,8 +800,14 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("m", if app.mouse { "select text" } else { "mouse back on" }),
         ("q", "quit"),
     ]
-    .map(|(k, w)| (k.to_string(), w))
-    .to_vec()
+    .into_iter()
+    .filter(|(k, _)| match *k {
+        "o" => app.prs.on,
+        "r" => app.prs.remote.is_some(),
+        _ => true,
+    })
+    .map(|(k, w)| (k.to_string(), if app.prs.on && k == "c" { "Claude" } else { w }))
+    .collect()
 }
 
 /// Keys for the file or the review on screen, which need no Ctrl-G.
@@ -744,16 +827,32 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         }
         keys.extend([("] [", "changed files".into()), ("f", "find".into()), ("v", "select".into())]);
         if f.marked.is_none() {
-            keys.push(("Esc", if app.reviewing { "back to changes" } else { "back to chat" }.into()));
+            let back = if app.reviewing { "back to changes" } else if app.prs.on { "back to overview" } else { "back to chat" };
+            keys.push(("Esc", back.into()));
         }
+        keys
+    } else if app.prs.on && !app.reviewing {
+        let mut keys: Vec<(&str, String)> = Vec::new();
+        if let Some(p) = app.prs.current() {
+            keys.extend([("Tab", "changes".to_string()), ("] [", "next, previous".into()), ("r", "review with Claude".into())]);
+            if p.group != crate::prs::Group::Yours {
+                keys.push(("V", "vote".into()));
+            }
+            keys.push(("w", "open on the web".into()));
+        }
+        keys.extend([("R", "refresh".into()), ("Esc", "back to sessions".into())]);
         keys
     } else {
         let notes = app.reviews.get(&app.worktree()).map_or(0, |r| r.notes.len());
         let mut keys = vec![("n N", "next, previous change".to_string()), ("] [", "file".into()), ("Space", "seen".into()), ("Enter", "comment".into())];
         if notes > 0 {
-            keys.push(("S", format!("put {notes} comment{} in the chat", if notes == 1 { "" } else { "s" })));
+            let s = if notes == 1 { "" } else { "s" };
+            keys.push(("S", if app.prs.on { format!("have Claude post {notes} comment{s}") } else { format!("put {notes} comment{s} in the chat") }));
         }
-        keys.extend([("o", "open file".into()), ("Esc", "back to chat".into())]);
+        if app.prs.on {
+            keys.extend([("V", "vote".into()), ("Tab", "Claude".into())]);
+        }
+        keys.extend([("o", "open file".into()), ("Esc", if app.prs.on { "overview" } else { "back to chat" }.into())]);
         keys
     };
     let more = "Ctrl-G more";
@@ -775,7 +874,7 @@ fn footer(app: &App, buf: &mut Buffer, area: Rect) {
         put(buf, area, 0, 0, &fit(text, area.width), fg(AMBER));
         return;
     }
-    if !app.prefix && app.focus == Focus::Main && (app.file.is_some() || app.reviewing) {
+    if !app.prefix && app.focus == Focus::Main && (app.file.is_some() || app.reviewing || app.on_overview()) {
         return local_keys(app, buf, area);
     }
     let lead = if app.prefix { "Now press" } else { "Ctrl-G then" };
@@ -826,6 +925,15 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
         }
         Dialog::Help => {
             let keys = keys(app);
+            let pr = [
+                ("Tab", "overview, changes, Claude"),
+                ("], [", "next and previous, or file in the changes"),
+                ("r", "have Claude review it"),
+                ("S", "have Claude post your comments"),
+                ("V", "vote"),
+                ("u", "everything, or what's new since you last looked"),
+                ("w, R", "open on the web, refresh"),
+            ];
             let file = [
                 ("d", "show changes in the open file, or not"),
                 ("n, N", "next and previous change, or match"),
@@ -835,6 +943,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 ("Backspace", "back to the last file"),
                 ("click", "open a path or link, in files and in the chat"),
             ];
+            let (name, file) = if app.prs.on { ("In a pull request", pr) } else { ("In a file", file) };
             let a = popup(buf, all, 66, (keys.len() + file.len() + 7) as u16);
             put(buf, a, 0, 0, "After Ctrl-G", bold);
             let mut y = 1;
@@ -843,7 +952,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 put(buf, a, 12, y, what, fg(TEXT));
                 y += 1;
             }
-            put(buf, a, 0, y + 1, "In a file", bold);
+            put(buf, a, 0, y + 1, name, bold);
             y += 2;
             for (k, what) in file {
                 put(buf, a, 0, y, k, bold);
@@ -851,6 +960,10 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 y += 1;
             }
             put(buf, a, 0, y + 1, "Drag the dividers to resize. Any key closes this.", fg(DIM));
+            None
+        }
+        Dialog::Vote { at, confirming, sending } => {
+            prs::draw_vote(app, buf, all, *at, *confirming, *sending);
             None
         }
         Dialog::New(n) => {
@@ -922,7 +1035,9 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             for (y, r) in rows.iter().skip(skip).enumerate() {
                 put(buf, a, 0, 2 + y as u16, r, fg(TEXT));
             }
-            let enter = if app.file.is_some() { "Enter puts it in the chat for you to send" } else { "Enter keeps it here until you hand them over" };
+            let enter = if app.prs.on {
+                "Enter keeps it here until you hand them over"
+            } else if app.file.is_some() { "Enter puts it in the chat for you to send" } else { "Enter keeps it here until you hand them over" };
             put(buf, a, 0, 5, &format!("{enter}    Esc cancel"), fg(DIM));
             let last = (rows.len() - skip).max(1) as u16 - 1;
             Some(Position::new(a.x + rows.last().map_or(0, |r| width(r)).min(a.width - 1), a.y + 2 + last))

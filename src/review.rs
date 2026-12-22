@@ -1,8 +1,10 @@
 //! Every change in a worktree in one scroll, with what you've seen and your comments.
 use crate::diff::{self, FileDiff, Item, Kind, Scope};
-use crate::viewer::Line;
+use crate::prs::Thread;
+use crate::viewer::{Line, TEXT, clean};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use unicode_width::UnicodeWidthStr;
 
 /// What a row on screen belongs to. The numbers are the file, then the item or comment.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11,13 +13,15 @@ pub enum At {
     Item(usize, usize),
     Message(usize),
     Note(usize, usize),
+    /// Someone's comments on a pull request.
+    Thread(usize, usize),
     Space,
 }
 
 impl At {
     pub fn file(self) -> Option<usize> {
         match self {
-            At::Head(f) | At::Item(f, _) | At::Message(f) | At::Note(f, _) => Some(f),
+            At::Head(f) | At::Item(f, _) | At::Message(f) | At::Note(f, _) | At::Thread(f, _) => Some(f),
             At::Space => None,
         }
     }
@@ -47,6 +51,7 @@ pub struct Review {
     pub loaded: bool,
     pub files: Vec<FileDiff>,
     pub notes: Vec<Note>,
+    pub threads: Vec<Thread>,
     /// Row under the cursor, and where a selection began.
     pub cursor: usize,
     pub anchor: Option<usize>,
@@ -64,6 +69,7 @@ impl Review {
             loaded: false,
             files: vec![],
             notes: vec![],
+            threads: vec![],
             cursor: 0,
             anchor: None,
             scroll: 0,
@@ -141,6 +147,7 @@ impl Review {
                 rows.push(Row { at: At::Message(f), first: true, text: vec![] });
             }
             let mut left: Vec<usize> = (0..self.notes.len()).filter(|n| self.notes[*n].path == file.path).collect();
+            let mut theirs: Vec<usize> = (0..self.threads.len()).filter(|t| self.threads[*t].file.as_ref() == Some(&file.path)).collect();
             for (i, item) in file.items.iter().enumerate() {
                 let Item::Line(l) = item else {
                     rows.push(Row { at: At::Item(f, i), first: true, text: vec![] });
@@ -149,6 +156,14 @@ impl Review {
                 for (n, text) in diff::wrap(&l.text, width).into_iter().enumerate() {
                     rows.push(Row { at: At::Item(f, i), first: n == 0, text });
                 }
+                theirs.retain(|t| {
+                    let thread = &self.threads[*t];
+                    let here = if thread.removed { l.old } else { l.new } == Some(thread.line);
+                    if here {
+                        rows.extend(thread_rows(thread, At::Thread(f, *t), width, false));
+                    }
+                    !here
+                });
                 left.retain(|n| {
                     let note = &self.notes[*n];
                     let here = if note.removed { l.old } else { l.new } == Some(note.to);
@@ -157,6 +172,9 @@ impl Review {
                     }
                     !here
                 });
+            }
+            for t in theirs {
+                rows.extend(thread_rows(&self.threads[t], At::Thread(f, t), width, true));
             }
             // Comments whose lines have gone still belong to the file.
             rows.extend(left.into_iter().map(|n| Row { at: At::Note(f, n), first: true, text: vec![] }));
@@ -324,11 +342,69 @@ impl Review {
         true
     }
 
+    pub fn set_threads(&mut self, threads: Vec<Thread>, seen: &HashSet<u64>) {
+        if self.threads != threads {
+            self.threads = threads;
+            self.rebuild(seen);
+        }
+    }
+
+    /// Goes to a line in a file, unfolding it if it has to.
+    pub fn show_line(&mut self, file: usize, line: Option<usize>, height: usize, seen: &HashSet<u64>) {
+        let Some(path) = self.files.get(file).map(|f| f.path.clone()) else { return };
+        self.show_file(file);
+        self.fold(false, seen);
+        if let Some(line) = line {
+            self.go_to(Some((path, line)));
+            self.scroll = self.cursor.saturating_sub(height / 3);
+        }
+    }
+
     pub fn take_notes(&mut self, seen: &HashSet<u64>) -> Vec<Note> {
         let notes = std::mem::take(&mut self.notes);
         self.rebuild(seen);
         notes
     }
+}
+
+/// Open threads in full, settled ones on a single row.
+fn thread_rows(t: &Thread, at: At, width: usize, say_line: bool) -> Vec<Row> {
+    let row = |first, text: String| Row { at, first, text: vec![(TEXT, text)] };
+    let place = if say_line && t.line > 0 { format!(", line {}", t.line) } else { String::new() };
+    if !t.open {
+        let c = &t.comments[0];
+        return vec![row(true, format!("{}{place}: {}", c.author, clean(&c.text.replace('\n', " "))))];
+    }
+    let mut rows = Vec::new();
+    for (i, c) in t.comments.iter().enumerate() {
+        let place = if i == 0 { place.as_str() } else { "" };
+        rows.push(row(true, format!("{}{place}, {}", c.author, crate::ui::ago(c.when))));
+        rows.extend(words(&c.text, width.saturating_sub(2)).into_iter().map(|l| row(false, l)));
+    }
+    rows
+}
+
+/// Wraps between words, or inside one that's too long.
+pub fn words(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut now = String::new();
+        for word in clean(line).split(' ') {
+            if !now.is_empty() && now.width() + 1 + word.width() > width {
+                out.push(std::mem::take(&mut now));
+            } else if !now.is_empty() {
+                now.push(' ');
+            }
+            now.push_str(word);
+            while now.width() > width {
+                let cut = now.char_indices().map(|(i, _)| i).skip(1).find(|i| now[..*i].width() >= width).unwrap_or(now.len());
+                let rest = now.split_off(cut);
+                out.push(std::mem::replace(&mut now, rest));
+            }
+        }
+        out.push(now);
+    }
+    out
 }
 
 impl Note {
@@ -427,5 +503,26 @@ mod tests {
         r.follow_cursor(10);
         r.scroll_by(5, 10);
         assert!(r.draft().is_none());
+    }
+
+    #[test]
+    fn wraps_comments_between_words() {
+        assert_eq!(words("one two three\n\nabcdefgh", 7), ["one two", "three", "", "abcdefg", "h"]);
+    }
+
+    #[test]
+    fn shows_threads_by_their_lines() {
+        let comment = |text: &str| crate::prs::Comment { author: "Tom".into(), when: 0, text: text.into() };
+        let thread = |line, open| crate::prs::Thread { id: 1, file: Some("a".into()), line, removed: false, open, comments: vec![comment("Why?")] };
+        let line = |n| crate::diff::Item::Line(diff::DiffLine { kind: Kind::Added, old: None, new: Some(n), text: vec![] });
+        let file = FileDiff { path: "a".into(), what: diff::What::New, added: 2, removed: 0, items: vec![line(1), line(2)], message: None, id: 1 };
+        let (mut r, seen) = (Review::new(), HashSet::new());
+        r.set_files(vec![file], &seen);
+        // Open on line 1 with a heading and a row of text, settled on line 2, and one whose line isn't here.
+        r.set_threads(vec![thread(1, true), thread(2, false), thread(9, false)], &seen);
+        let at: Vec<At> = r.rows().iter().map(|r| r.at).collect();
+        use At::*;
+        assert_eq!(at, [Head(0), Item(0, 0), Thread(0, 0), Thread(0, 0), Item(0, 1), Thread(0, 1), Thread(0, 2), Space]);
+        assert!(r.rows()[6].text[0].1.contains("line 9"));
     }
 }

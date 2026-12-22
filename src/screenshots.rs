@@ -3,8 +3,9 @@
 //! `cargo test` fails when they no longer match the app. To redraw them:
 //!
 //!     UPDATE_SCREENSHOTS=1 cargo test screenshots
-use crate::app::{App, Dialog, Msg};
+use crate::app::{App, Button, Dialog, Msg, News, PrTab};
 use crate::naming::Kind;
+use crate::prs::{Check, Comment, Details, Group, Pr, Remote, Reviewer, Thread};
 use crate::repo;
 use crate::sessions::{Live, Session, Status};
 use crate::term::Term;
@@ -91,8 +92,8 @@ fn demo(name: &str) -> Demo {
         session("d", "Tidy up the build scripts", None, &root, 190),
         session("e", "214 - Gift cards - Research", Some(Kind::Research), &gift, 1500),
     ];
-    for (id, status) in [("a", Status::YourTurn), ("b", Status::Working)] {
-        app.live.insert(id.into(), Live { pid: 0, status, background: false, waiting: false, cwd: root.clone() });
+    for (id, status) in [("a", Status::Ready), ("b", Status::Working), ("c", Status::Asking)] {
+        app.live.insert(id.into(), Live { pid: 0, status, background: false, cwd: root.clone() });
     }
     app.live_known = true;
     app.selected = Some("a".into());
@@ -107,7 +108,7 @@ fn check(name: &str, app: &mut App) {
     for _ in 0..2 {
         terminal.draw(|f| ui::draw(app, f, true)).unwrap();
     }
-    let cursor = ((app.file.is_none() && !app.reviewing) || app.dialog.is_some()).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview()) || app.dialog.is_some()).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
     let path = Path::new(OUT).join(format!("{name}.svg"));
     if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
@@ -289,6 +290,165 @@ fn screenshots_changes_in_file() {
     check("changes", &mut d.app);
 }
 
+/// The demo with pull requests on show, and the changes of the first one.
+fn demo_prs(name: &str) -> Demo {
+    let mut d = demo(name);
+    let (app, now) = (&mut d.app, crate::app::now());
+    let hours = |h: i64| now - h * 3600 - 30;
+    let by = |name: &str, vote| Reviewer { name: name.into(), vote, you: name == "You" };
+    let pr = |id, title: &str, author: &str, age, group, my_vote, reviewers| Pr {
+        id,
+        title: title.into(),
+        author: author.into(),
+        draft: false,
+        source: if id == 412 { "feature/214-giftCards".into() } else { format!("feature/{id}") },
+        target: "main".into(),
+        source_commit: format!("commit-{id}"),
+        target_commit: String::new(),
+        created: hours(age),
+        reviewers,
+        my_vote,
+        group,
+    };
+    let list = vec![
+        pr(412, "Gift cards at checkout", "Priya Shah", 2, Group::Review, 0, vec![by("You", 0), by("Tom Reed", 10)]),
+        pr(409, "Faster search", "Tom Reed", 26, Group::Review, 0, vec![by("You", 0)]),
+        pr(415, "Print shipping labels", "Alex Hill", 5, Group::Yours, 0, vec![by("Tom Reed", -5)]),
+        pr(410, "Fix the sale banner", "Alex Hill", 30, Group::Yours, 0, vec![by("Priya Shah", 10)]),
+        pr(405, "Tidy the build scripts", "Tom Reed", 50, Group::Voted, 10, vec![by("You", 10)]),
+        pr(398, "Email receipts", "Priya Shah", 75, Group::Voted, -5, vec![by("You", -5)]),
+    ];
+    app.prs.remote = Some(Remote { org: "https://dev.azure.com/example".into(), project: "Paperback".into(), repo: "Paperback".into() });
+    app.prs.looked.insert(398, ("older".into(), None));
+    app.prs.looked.insert(412, ("commit-412".into(), Some("older".into())));
+    app.handle(Msg::News(News::List(Ok(list))));
+    let gift = app.worktree();
+    let mut files = crate::diff::all(&gift, crate::diff::Scope::Branch, None).unwrap().unwrap().1;
+    crate::diff::colour_all(&gift, crate::diff::Scope::Branch, &mut files, &[]);
+    app.press(Button::PrList(true));
+    app.handle(Msg::News(News::Files { id: 412, head: "commit-412".into(), scope: crate::diff::Scope::Branch, files: Ok(files) }));
+    let said = |author: &str, minutes: i64, text: &str| Comment { author: author.into(), when: now - minutes * 60 - 30, text: text.into() };
+    let code = Some("src/Orders/CheckoutService.cs".into());
+    let threads = vec![
+        Thread {
+            id: 1,
+            file: code.clone(),
+            line: 8,
+            removed: false,
+            open: true,
+            comments: vec![
+                said("Tom Reed", 70, "What happens if two people use the same card at once?"),
+                said("Priya Shah", 40, "Good point. I'll add a lock and a test."),
+            ],
+        },
+        Thread { id: 2, file: None, line: 0, removed: false, open: true, comments: vec![said("Tom Reed", 65, "Do we want this behind a setting at first?")] },
+        Thread { id: 3, file: code, line: 3, removed: false, open: false, comments: vec![said("Tom Reed", 90, "Typo in the parameter name")] },
+    ];
+    let details = Details {
+        description: DESCRIPTION.into(),
+        work_items: vec![(214, "Gift cards at checkout".into())],
+        checks: vec![("Build and test".into(), Check::Passed), ("Preview deploy".into(), Check::Running)],
+        threads,
+        threads_problem: None,
+    };
+    app.handle(Msg::News(News::Details(412, Ok(details))));
+    d
+}
+
+#[test]
+fn screenshots_pull_requests() {
+    let mut d = demo_prs("prs");
+    check("pull-requests", &mut d.app);
+}
+
+#[test]
+fn screenshots_pull_request_changes() {
+    let mut d = demo_prs("pr-changes");
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    press(&mut d.app, &[KeyCode::Tab]);
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
+    press(&mut d.app, &[KeyCode::Char(' ')]);
+    press(&mut d.app, &[KeyCode::Down; 19]);
+    press(&mut d.app, &[KeyCode::Enter]);
+    press(&mut d.app, &"Please add a test for an empty card.".chars().map(KeyCode::Char).collect::<Vec<_>>());
+    press(&mut d.app, &[KeyCode::Enter]);
+    check("pull-request-changes", &mut d.app);
+}
+
+fn screen(app: &mut App) -> String {
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(app, f, true)).unwrap();
+    let buf = t.backend().buffer();
+    (0..SIZE.height).map(|y| (0..SIZE.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect()
+}
+
+#[test]
+fn pull_requests_leave_your_session_where_it_was() {
+    let mut d = demo_prs("prs-back");
+    let app = &mut d.app;
+    let s = screen(app);
+    let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t} isn't on screen"));
+    assert!(at("Needs your review") < at("Your PRs") && at("Your PRs") < at("You have voted"));
+    assert_eq!((app.prs.to_do(), app.selected.as_deref()), (2, None));
+    // Someone else's scan of sessions mustn't pull you out.
+    app.handle(Msg::Scan { worktrees: vec![], sessions: app.sessions.clone(), live: Some(app.live.clone()) });
+    assert!(app.prs.on && app.selected.is_none());
+    press(app, &[KeyCode::Char(']'), KeyCode::Char(']')]);
+    assert_eq!(app.prs.selected, Some(415));
+    press(app, &[KeyCode::Esc]);
+    assert!(!app.prs.on);
+    assert_eq!(app.selected.as_deref(), Some("a"));
+    assert!(app.worktree().ends_with("214-gift-cards"));
+}
+
+#[test]
+fn only_working_and_asking_sessions_are_marked() {
+    let mut d = demo("marks");
+    let app = &mut d.app;
+    let mark = |app: &mut App, n: usize| screen(app).lines().nth(2 + n).unwrap().chars().nth(3).unwrap();
+    assert_eq!([1, 2, 3, 4].map(|n| mark(app, n)), [' ', '⠋', '?', ' ']);
+    assert!(screen(app).contains("? 1 asking"));
+    app.frame = 1;
+    assert_eq!(mark(app, 2), '⠙');
+    assert!(app.animating());
+    app.live.remove("b");
+    assert!(!app.animating());
+}
+
+#[test]
+fn votes_only_after_you_confirm_and_never_on_your_own() {
+    let mut d = demo_prs("prs-vote");
+    let app = &mut d.app;
+    press(app, &[KeyCode::Char('V'), KeyCode::Down, KeyCode::Enter]);
+    assert!(matches!(app.dialog, Some(Dialog::Vote { at: 1, confirming: true, sending: false })));
+    // Enter again isn't a yes.
+    press(app, &[KeyCode::Enter]);
+    assert!(matches!(app.dialog, Some(Dialog::Vote { sending: false, .. })));
+    press(app, &[KeyCode::Char('n'), KeyCode::Esc]);
+    assert!(app.dialog.is_none());
+    app.select_pr(Some(415));
+    press(app, &[KeyCode::Char('V')]);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn new_commits_can_be_told_apart() {
+    let mut d = demo_prs("prs-new");
+    let app = &mut d.app;
+    let mut list = app.prs.list.clone().unwrap();
+    assert!(!app.prs.changed(&list[0]) && app.prs.changed(&list[5]));
+    list[0].source_commit = "commit-next".into();
+    app.handle(Msg::News(News::List(Ok(list.clone()))));
+    assert!(app.prs.changed(&list[0]));
+    assert_eq!(app.prs.since(&list[0]), Some("commit-412"));
+    app.press(Button::PrTab(PrTab::Changes));
+    assert!(!app.prs.changed(&list[0]));
+    assert_eq!(app.prs.since(&list[0]), Some("commit-412"));
+    // Changes that were compared before the new commits arrived are out of date.
+    app.handle(Msg::News(News::Files { id: 412, head: "commit-412".into(), scope: crate::diff::Scope::Branch, files: Ok(vec![]) }));
+    assert!(!app.review().files.is_empty());
+}
+
 #[test]
 fn screenshots_new_session() {
     let mut d = demo("new");
@@ -326,6 +486,18 @@ const CHAT: &str = "\
    - The order records how much each one paid.
 
    Shall I start phase 3, refunds?
+";
+
+const DESCRIPTION: &str = "\
+## What changed
+
+Customers can pay for some or all of an order with a **gift card**. Checkout uses the gift card
+first and charges the rest to their payment card.
+
+## Test steps
+
+- [x] Unit tests for checkout pass
+- [ ] Pay for an order that costs more than the gift card holds
 ";
 
 const PLAN: &str = "\

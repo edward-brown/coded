@@ -1,10 +1,13 @@
 //! State, and what each key, click and background update does to it.
+mod prs;
+
 use crate::files::Tree;
 use crate::alerts;
 use crate::diff::{self, FileDiff, Item, Scope};
 use crate::markdown::Row;
 use crate::naming::{self, Kind};
 use crate::paths;
+use crate::prs::Remote;
 use crate::review::{self, At, Note, Review};
 use crate::repo::{self, Change, Worktree};
 use crate::sessions::{self, Live, Session, Status};
@@ -22,6 +25,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+pub use prs::{News, PrTab, Prs, REVIEW_SKILL};
+use prs::Then;
+
 pub enum Msg {
     Input(Event),
     Output,
@@ -36,6 +42,7 @@ pub enum Msg {
     Tidy(Vec<Candidate>),
     Diffs(PathBuf, Scope, Vec<FileDiff>),
     Tidied(usize, Vec<String>),
+    News(News),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -64,6 +71,9 @@ pub enum Button {
     Side(Side),
     Mode(Mode),
     Scope(Scope),
+    /// Pull requests, rather than sessions.
+    PrList(bool),
+    PrTab(PrTab),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -91,6 +101,8 @@ pub enum Dialog {
     /// Find in the open file.
     Find(String),
     Tidy(Tidy),
+    /// Which of `Vote::ALL`, and how far you've got.
+    Vote { at: usize, confirming: bool, sending: bool },
     Help,
     Quit,
 }
@@ -364,6 +376,7 @@ pub struct App {
     /// The main pane shows every change, when no file is open.
     pub reviewing: bool,
     pub reviews: HashMap<PathBuf, Review>,
+    pub prs: Prs,
     /// Changes you've marked as seen, by `FileDiff::id`.
     pub seen: std::collections::HashSet<u64>,
     /// Tabs and switches as last drawn.
@@ -394,6 +407,8 @@ pub struct App {
     pub side_width: Option<u16>,
     pub list_height: Option<u16>,
     pub hide_side: bool,
+    /// Which frame the working spinner is on.
+    pub frame: usize,
     /// A short message in the bottom bar.
     pub toast: Option<(String, Instant)>,
     pub alerts: bool,
@@ -429,6 +444,8 @@ impl App {
         let diffs = spawn_differ(tx.clone());
         let mut app = Self::idle(worktrees, extra_args, tx, watch);
         app.diffs = Some(diffs);
+        app.prs.remote = Remote::of(&app.root);
+        app.prs.jobs = app.prs.remote.clone().map(|r| prs::spawn_worker(app.root.clone(), r, app.tx.clone()));
         app.watch_current();
         (app, rx)
     }
@@ -447,6 +464,7 @@ impl App {
             side: Side::Files,
             reviewing: false,
             reviews: HashMap::new(),
+            prs: Prs::default(),
             seen: std::collections::HashSet::new(),
             buttons: vec![],
             change_list: vec![],
@@ -471,6 +489,7 @@ impl App {
             side_width: None,
             list_height: None,
             hide_side: false,
+            frame: 0,
             toast: None,
             alerts: true,
             find: String::new(),
@@ -499,7 +518,11 @@ impl App {
         self.sessions.iter().find(|s| &s.id == id)
     }
 
+    /// The folder on show. A pull request's may not exist yet.
     pub fn worktree(&self) -> PathBuf {
+        if let Some(id) = self.prs.selected.filter(|_| self.prs.on) {
+            return self.pr_folder(id);
+        }
         let Some(s) = self.current() else { return self.root.clone() };
         match self.pinned.get(&s.id) {
             Some((chosen, _)) if chosen.is_dir() => chosen.clone(),
@@ -520,8 +543,8 @@ impl App {
     pub fn status(&self, id: &str) -> Status {
         match self.live.get(id) {
             Some(l) => l.status,
-            None if self.terms.contains_key(id) => Status::YourTurn,
-            None => Status::Idle,
+            None if self.terms.contains_key(id) => Status::Ready,
+            None => Status::Closed,
         }
     }
 
@@ -537,7 +560,8 @@ impl App {
 
     /// Compares the current worktree again, if its changes are on show.
     fn want_diffs(&self) {
-        if self.side == Side::Changes || self.reviewing {
+        // A pull request's changes only move when its commits do.
+        if !self.prs.on && (self.side == Side::Changes || self.reviewing) {
             let w = self.worktree();
             let scope = self.reviews.get(&w).map_or(Scope::Branch, |r| r.scope);
             if let Some(d) = &self.diffs {
@@ -562,6 +586,9 @@ impl App {
     }
 
     pub fn show_changes_tab(&mut self) {
+        if self.prs.on {
+            return self.show_pr_tab(PrTab::Changes);
+        }
         self.side = Side::Changes;
         self.reviewing = true;
         self.file = None;
@@ -571,6 +598,12 @@ impl App {
 
     pub fn press(&mut self, b: Button) {
         match b {
+            Button::PrList(true) => self.show_prs(),
+            Button::PrList(false) => self.leave_prs(),
+            Button::PrTab(t) => self.show_pr_tab(t),
+            // Reading a pull request's list of files doesn't mean leaving its overview.
+            Button::Side(Side::Changes) if self.prs.on => self.side = Side::Changes,
+            Button::Side(Side::Files) if self.prs.on => self.with_checkout(Then::Files),
             Button::Side(Side::Changes) => self.show_changes_tab(),
             Button::Side(Side::Files) => {
                 self.side = Side::Files;
@@ -583,6 +616,9 @@ impl App {
                     r.scope = s;
                     r.loaded = false;
                     self.want_diffs();
+                    if self.prs.on {
+                        self.fetch_pr(false);
+                    }
                 }
             }
         }
@@ -706,6 +742,7 @@ impl App {
                     t.items = Some(items);
                 }
             }
+            Msg::News(n) => self.news(n),
             Msg::Tidied(gone, problems) => {
                 let said = match (gone, problems.first()) {
                     (1, None) => "Removed 1 worktree. Its branch is still there.".into(),
@@ -780,7 +817,7 @@ impl App {
         let now: HashMap<&str, &Path> = self.sessions.iter().map(|s| (s.id.as_str(), s.worktree.as_path())).collect();
         self.pinned.retain(|id, (_, from)| now.get(id.as_str()).is_some_and(|w| w == from));
         if self.current().is_none() {
-            self.selected = self.sessions.first().map(|s| s.id.clone());
+            self.selected = self.session_to_show();
         }
         if self.worktree() != before {
             self.watch_current();
@@ -795,15 +832,20 @@ impl App {
     /// Tells you when a session stops working, unless you're looking at it.
     fn alert(&self, was: &HashMap<String, Live>) {
         for (id, l) in self.live.iter().filter(|_| self.alerts) {
-            let stopped = l.status == Status::YourTurn && was.get(id).is_some_and(|w| w.status == Status::Working);
+            let stopped = l.status != Status::Working && was.get(id).is_some_and(|w| w.status == Status::Working);
             let looking = self.focused && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
             if stopped
                 && !looking
                 && let Some(s) = self.all.iter().find(|s| &s.id == id)
             {
-                alerts::notify(&s.title, if l.waiting { "Claude needs an answer" } else { "Claude has finished" });
+                alerts::notify(&s.title, if l.status == Status::Asking { "Claude needs an answer" } else { "Claude has finished" });
             }
         }
+    }
+
+    /// Something on screen is moving, so it needs drawing again soon.
+    pub fn animating(&self) -> bool {
+        !self.hide_side && !self.prs.on && self.sessions.iter().any(|s| self.status(&s.id) == Status::Working)
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -812,7 +854,7 @@ impl App {
 
     /// Puts comments in a session's prompt once it can take them. You press Enter to send.
     fn send_queued(&mut self) {
-        let ready = |id: &str| self.terms.get(id).filter(|_| self.live.get(id).is_some_and(|l| !l.waiting));
+        let ready = |id: &str| self.terms.get(id).filter(|_| self.live.get(id).is_some_and(|l| l.status != Status::Asking));
         self.queued.retain(|(id, text)| match ready(id) {
             Some(t) => {
                 t.paste(text);
@@ -833,7 +875,6 @@ impl App {
             }
             return;
         }
-        let Some(id) = self.selected.clone() else { return };
         let Some(f) = &mut self.file else { return };
         let Some((from, to)) = f.selection() else { return };
         // The words help Claude find the place if the lines have moved.
@@ -842,7 +883,14 @@ impl App {
         f.marked = None;
         let worktree = f.worktree.clone();
         let path = f.path.strip_prefix(&worktree).unwrap_or(&f.path).to_path_buf();
-        let text = self.comment_text(&id, &worktree, &Note { path, removed: false, from, to, quote, text: note.into() });
+        let note = Note { path, removed: false, from, to, quote, text: note.into() };
+        if self.prs.on {
+            let seen = &self.seen;
+            self.reviews.entry(worktree).or_insert_with(Review::new).add_note(note, seen);
+            return self.say("Kept with this pull request. S hands your comments to Claude to post.");
+        }
+        let Some(id) = self.selected.clone() else { return };
+        let text = self.comment_text(&id, &worktree, &note);
         if self.is_elsewhere(&id) {
             self.say("This session is open in another terminal, so the comment has nowhere to go.");
             return;
@@ -880,6 +928,7 @@ impl App {
     }
 
     pub fn select(&mut self, id: String, open: bool) {
+        self.leave_prs();
         self.selected = Some(id);
         self.show_chat();
         self.watch_current();
@@ -889,11 +938,19 @@ impl App {
     }
 
     fn show_chat(&mut self) {
+        if self.prs.on {
+            return self.show_pr_tab(PrTab::Claude);
+        }
         self.file = None;
         self.reviewing = false;
         self.focus = Focus::Main;
         self.find.clear();
         self.history.clear();
+    }
+
+    /// Goes back from a file or the changes to what they belong to.
+    fn leave(&mut self) {
+        if self.prs.on { self.show_pr_tab(PrTab::Overview) } else { self.show_chat() }
     }
 
     /// Resumes the selected session in the main pane, unless it's already running somewhere.
@@ -1104,6 +1161,7 @@ impl App {
 
     /// Called about once a second: picks up edits Claude makes to the file on screen.
     pub fn tick(&mut self) {
+        self.tick_prs();
         if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6)) {
             self.toast = None;
         }
@@ -1138,6 +1196,7 @@ impl App {
             None => {
                 if self.file.is_none()
                     && !self.reviewing
+                    && !self.on_overview()
                     && let Some(t) = self.selected.as_ref().and_then(|id| self.terms.get(id))
                 {
                     t.paste(text);
@@ -1174,6 +1233,13 @@ impl App {
             }
             KeyCode::Char('c') => self.show_chat(),
             KeyCode::Char('d') => self.show_changes_tab(),
+            KeyCode::Char('r') if self.prs.on => self.leave_prs(),
+            KeyCode::Char('r') => self.show_prs(),
+            KeyCode::Char('o') if self.prs.on => self.show_pr_tab(PrTab::Overview),
+            KeyCode::Char('/' | 'f' | 'e') if self.prs.on && !self.worktree().is_dir() => {
+                self.say("Checking this pull request out first. Try again in a moment.");
+                self.with_checkout(Then::Files);
+            }
             KeyCode::Char('e') => {
                 self.press(Button::Side(Side::Files));
                 self.focus = if self.focus == Focus::Files { Focus::Main } else { Focus::Files };
@@ -1185,6 +1251,7 @@ impl App {
                 self.dialog = Some(Dialog::Pick(Picker::new(PickKind::Session, items)));
             }
             KeyCode::Char('w') => {
+                self.leave_prs();
                 let items = self.worktrees.iter().map(|w| (self.short(&w.path), w.path.to_string_lossy().into())).collect();
                 self.dialog = Some(Dialog::Pick(Picker::new(PickKind::Worktree, items)));
             }
@@ -1202,7 +1269,7 @@ impl App {
             KeyCode::Char('a') => {
                 self.show_archived = !self.show_archived;
                 self.relist();
-                if self.current().is_none() {
+                if self.current().is_none() && !self.prs.on {
                     self.selected = self.sessions.first().map(|s| s.id.clone());
                     self.show_chat();
                     self.watch_current();
@@ -1309,11 +1376,8 @@ impl App {
                 KeyCode::Up | KeyCode::Char('k') => self.review_step(|r, _| r.next_file(false)),
                 KeyCode::Down | KeyCode::Char('j') => self.review_step(|r, _| r.next_file(true)),
                 KeyCode::Char(' ') => self.toggle_seen(),
-                KeyCode::Enter | KeyCode::Tab => {
-                    self.reviewing = true;
-                    self.focus = Focus::Main;
-                }
-                KeyCode::Esc => self.show_chat(),
+                KeyCode::Enter | KeyCode::Tab => self.show_changes_tab(),
+                KeyCode::Esc => self.leave(),
                 _ => {}
             }
             return;
@@ -1336,7 +1400,7 @@ impl App {
             }
             KeyCode::Char('/') => self.find_file(),
             KeyCode::Tab => self.focus = Focus::Main,
-            KeyCode::Esc => self.show_chat(),
+            KeyCode::Esc => self.leave(),
             _ => {}
         }
     }
@@ -1385,13 +1449,20 @@ impl App {
                 }
                 // Back to the review if that's where you opened it.
                 KeyCode::Esc if self.reviewing => self.file = None,
-                KeyCode::Esc => self.show_chat(),
+                KeyCode::Char('S') if self.prs.on => self.hand_over_pr_notes(),
+                KeyCode::Esc => self.leave(),
                 _ => {}
             }
             return;
         }
         if self.reviewing {
-            return self.review_key(k);
+            if !(self.prs.on && self.pr_key(k)) {
+                self.review_key(k);
+            }
+            return;
+        }
+        if self.prs.on {
+            return self.pr_pane_key(k);
         }
         let Some(id) = self.selected.clone() else { return };
         match self.terms.get(&id) {
@@ -1451,6 +1522,9 @@ impl App {
     }
 
     fn review_step(&mut self, step: impl FnOnce(&mut Review, &std::collections::HashSet<u64>)) {
+        if self.prs.on && !self.reviewing {
+            self.show_pr_tab(PrTab::Changes);
+        }
         self.reviewing = true;
         self.file = None;
         let (w, height) = (self.worktree(), self.areas.main.height as usize);
@@ -1501,14 +1575,20 @@ impl App {
             }
             KeyCode::Char('o') => self.open_from_review(),
             KeyCode::Char('u') => {
-                let other = if self.review().scope == Scope::Branch { Scope::Uncommitted } else { Scope::Branch };
+                let now = self.review().scope;
+                let other = match now {
+                    Scope::Branch if !self.prs.on => Scope::Uncommitted,
+                    Scope::Branch if self.prs.current().and_then(|p| self.prs.since(p)).is_some() => Scope::SinceLooked,
+                    Scope::Branch => return self.say("There's nothing newer than when you last looked."),
+                    _ => Scope::Branch,
+                };
                 self.press(Button::Scope(other));
             }
             KeyCode::Char('S') => self.hand_over_notes(),
-            KeyCode::Char('/') => self.find_file(),
+            KeyCode::Char('/') => self.command(k),
             KeyCode::Tab => self.focus = Focus::Files,
             KeyCode::Esc if self.review().anchor.is_some() => self.review().anchor = None,
-            KeyCode::Esc => self.show_chat(),
+            KeyCode::Esc => self.leave(),
             _ => {}
         }
     }
@@ -1521,9 +1601,12 @@ impl App {
         if f.what == diff::What::Deleted {
             return self.say("This file has been deleted.");
         }
-        let path = w.join(&f.path);
+        let path = f.path.clone();
         let line = r.draft().filter(|d| !d.removed).map(|d| d.from);
-        self.visit(path, line);
+        if self.prs.on {
+            return self.with_checkout(Then::Open(path, line));
+        }
+        self.visit(w.join(path), line);
     }
 
     /// Puts every comment from the review in the chat, for you to send.
@@ -1638,6 +1721,7 @@ impl App {
                 _ => {}
             },
             Some(Dialog::Help) => self.dialog = None,
+            Some(Dialog::Vote { .. }) => self.vote_key(k),
             Some(Dialog::Tidy(t)) => {
                 let Some(items) = t.items.as_mut().filter(|_| !t.removing) else { return };
                 let removable = |c: &Candidate| !matches!(c.state, State::Keep(_));
@@ -1735,7 +1819,12 @@ impl App {
             MouseEventKind::ScrollDown => 3,
             _ => 0,
         };
-        if sessions.contains(at) {
+        if sessions.contains(at) && self.prs.on {
+            if click && let Some(Some(id)) = self.prs.drawn.get((m.row - sessions.y) as usize).copied() {
+                self.select_pr(Some(id));
+            }
+            self.prs.list_scroll = self.prs.list_scroll.saturating_add_signed(wheel);
+        } else if sessions.contains(at) {
             if click && let Some(s) = self.sessions.get(self.session_scroll + (m.row - sessions.y) as usize) {
                 self.select(s.id.clone(), true);
             }
@@ -1786,6 +1875,11 @@ impl App {
                     r.anchor = None;
                     r.move_to(row);
                     self.drag = Some(Drag::Review { from: (x, y), row });
+                }
+            } else if self.on_overview() {
+                self.prs.scroll = self.prs.scroll.saturating_add_signed(wheel);
+                if click {
+                    self.follow_in_overview(x, y);
                 }
             } else if !(click && self.follow_at(x, y))
                 && let Some(t) = self.selected.as_ref().and_then(|id| self.terms.get(id))

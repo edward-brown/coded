@@ -4,6 +4,27 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.7.0 - 2026-12-22
+
+### Added
+
+- Pull requests from Azure DevOps, in place of sessions, under **Needs your review**, **Your PRs** and
+  **You have voted**.
+- An overview of each one: votes, checks, work items, description and discussion.
+- Its changed files, with everyone's comments beside the lines they're about. No checkout is needed.
+- A choice between all its changes and only what's new since you last looked.
+- A tab where Claude reviews it with `/cs-pr-review`, in a worktree of its own.
+- Comments of your own, which Claude posts once you send them, and voting.
+- A spinner beside each session that's working.
+
+### Changed
+
+- Only sessions stuck on a question or a permission are marked, with `?`. Finished ones have no mark.
+
+### Fixed
+
+- Finished sessions no longer say it's your turn.
+
 ## 0.6.0 - 2026-12-22
 
 ### Added

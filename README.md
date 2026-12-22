@@ -34,6 +34,8 @@ Click a session, folder or file, or press Ctrl-G and then:
 | `c` | back to the chat |
 | `e` | the Files tab (arrows, Enter) |
 | `d` | the Changes tab |
+| `r` | pull requests, and back to sessions |
+| `o` | a pull request's overview |
 | `/` | find a file |
 | `f` | find text in every file |
 | `b` | hide or show the left side |
@@ -116,6 +118,52 @@ scroll. It updates as Claude works.
 A seen file stays folded until its changes are different. Comments stay beside the code until you press
 `S`, but they're lost if you quit first.
 
+### Pull requests
+
+Click **Pull requests**, or press Ctrl-G `r`, to see the open ones in Azure DevOps that you've been
+added to by name or opened yourself.
+
+![Pull requests in three groups, and the first one's votes, checks, description and discussion](docs/screenshots/pull-requests.svg)
+
+This needs the [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), signed in, with
+its DevOps extension:
+
+    az extension add --name azure-devops
+    az login
+
+**Changes** compares the commits without checking anything out. Your team's comments sit beside their
+lines.
+
+![A pull request's changes, with a discussion and an unposted comment beside the code](docs/screenshots/pull-request-changes.svg)
+
+| Key | Does |
+| --- | --- |
+| Tab | next tab: Overview, Changes, Claude |
+| `]`, `[` | next and previous pull request. In Changes, the next and previous file |
+| `r` | have Claude review it with `/cs-pr-review` |
+| `S` | hand your comments to Claude to post |
+| `V` | vote. It asks you to confirm |
+| `u` | switch between everything and what's new since you last looked |
+| `w` | open it on the web |
+| `R` | refresh. It also refreshes every two minutes |
+
+The other keys in Changes are the same as when you're reviewing a session.
+
+- `S` puts your comments in Claude's prompt with instructions to post them word for word. Nothing is
+  posted until you press Enter there. Claude needs the Azure DevOps MCP server to do it.
+- **All files**, `o`, `r` and `S` check the pull request out in `.claude/worktrees/pr-<number>`. Ctrl-G
+  `t` tidies it up afterwards.
+- Pull requests that only a group you're in was added to aren't listed.
+
+| Mark | Means |
+| --- | --- |
+| `◆` | needs your vote |
+| `↻` | has new commits since you looked at its changes |
+| `✓` | you approved it. On your own, a reviewer did and nobody objects |
+| `◷` | you're waiting for the author. On your own, a reviewer is waiting for you |
+| `✗` | rejected |
+| `○` | your own, with no votes yet |
+
 ### Commenting on a file
 
 Select some lines, press Enter and type a note. It goes into the session's prompt with the file, line
@@ -142,7 +190,8 @@ squashed. Pick some and press Enter to remove them.
 
 ## What the marks mean
 
-- `◆` your turn, `●` working, `○` not running.
+- A turning spinner means Claude is working. `?` means it has asked you something, or needs permission,
+  and can't carry on until you answer. Sessions that have finished or aren't running have no mark.
 - `new` and `edited` files, and the green bars, compare the worktree with the commit where it
   branched from the main branch. Uncommitted work is included.
 
@@ -166,12 +215,16 @@ A session that ran one of these skills is shown as "[ticket] - [short descriptio
 These are my own skills. To use yours, change the names in `src/naming.rs` and the colours in
 `src/ui.rs`.
 
+The skill that reviews pull requests is named in `src/app/prs.rs`.
+
 Archived sessions are hidden, whether they were archived in Claude Code or in JetBrains Air.
 
 ## How it works
 
-- coded reads your repository with git queries. The only change it makes itself is removing worktrees
-  you pick. Everything else comes from `claude`.
+- coded reads your repository with git queries. It only changes it to remove worktrees you pick, and to
+  fetch and check out pull requests. Everything else comes from `claude`.
+- Pull requests come from `az repos pr`, and their comments from `az devops invoke`, which it only uses
+  to read. The one thing coded writes to Azure DevOps itself is your vote.
 - `claude agents --json` says which sessions are running and what they're doing.
 - Names and worktrees come from Claude Code's session files in `~/.claude/projects`. Their format
   isn't documented and can change, so if names or worktrees go wrong after a Claude Code update,
@@ -182,7 +235,7 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
   the same session file.
 - Claude Code locks the worktrees it makes and leaves the lock when a session ends. coded only
   ignores such a lock once that session's process has gone.
-- Pane sizes, and which changes you've seen, are kept in `~/.local/state/coded`.
+- Pane sizes, which changes you've seen, and which pull request commits you've looked at are kept in `~/.local/state/coded`.
 - Quitting coded ends the sessions it opened. They can be resumed next time.
 
 ## Working on it
@@ -201,6 +254,8 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/markdown.rs` | Markdown preview |
 | `src/diff.rs` | comparing files |
 | `src/review.rs` | the list of changes, what you've seen and comments |
+| `src/prs.rs` | pull requests from Azure DevOps |
+| `src/app/prs.rs`, `src/ui/prs.rs` | keys and drawing for pull requests |
 | `src/repo.rs` | git queries |
 | `src/paths.rs` | finding paths in text, and the files they mean |
 | `src/tidy.rs` | checking and removing worktrees |

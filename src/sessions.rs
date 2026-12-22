@@ -15,8 +15,11 @@ use std::process::Command;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
     Working,
-    YourTurn,
-    Idle,
+    /// It has asked something and can't carry on until you answer.
+    Asking,
+    /// Open, with nothing to do.
+    Ready,
+    Closed,
 }
 
 #[derive(Clone, Debug)]
@@ -38,8 +41,6 @@ pub struct Live {
     pub pid: u32,
     pub status: Status,
     pub background: bool,
-    /// It has asked something and can't carry on until you answer.
-    pub waiting: bool,
     pub cwd: PathBuf,
 }
 
@@ -313,9 +314,12 @@ fn parse_live(json: &[u8]) -> Option<HashMap<String, Live>> {
             e["sessionId"].as_str()?.to_string(),
             Live {
                 pid: e["pid"].as_u64()? as u32,
-                status: if e["status"] == "busy" { Status::Working } else { Status::YourTurn },
+                status: match e["status"].as_str() {
+                    Some("busy") => Status::Working,
+                    Some("waiting") => Status::Asking,
+                    _ => Status::Ready,
+                },
                 background: e["kind"] == "background",
-                waiting: e["status"] == "waiting",
                 cwd: e["cwd"].as_str().unwrap_or("").into(),
             },
         ))
@@ -324,7 +328,7 @@ fn parse_live(json: &[u8]) -> Option<HashMap<String, Live>> {
 }
 
 /// Unix seconds from "2026-12-22T11:58:50.144Z".
-fn parse_time(s: &str) -> Option<i64> {
+pub fn parse_time(s: &str) -> Option<i64> {
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     let (h, min, sec) = (n(11..13)?, n(14..16)?, n(17..19)?);
@@ -417,9 +421,10 @@ mod tests {
 
     #[test]
     fn reads_live_sessions() {
-        let l = parse_live(br#"[{"pid":6,"cwd":"/r","kind":"interactive","sessionId":"a","status":"busy"},{"pid":7,"cwd":"/r","kind":"interactive","sessionId":"b","status":"idle"}]"#).unwrap();
+        let l = parse_live(br#"[{"pid":6,"cwd":"/r","kind":"interactive","sessionId":"a","status":"busy"},{"pid":7,"cwd":"/r","kind":"interactive","sessionId":"b","status":"idle"},{"pid":8,"cwd":"/r","kind":"interactive","sessionId":"c","status":"waiting"}]"#).unwrap();
         assert_eq!(l["a"].status, Status::Working);
-        assert_eq!(l["b"].status, Status::YourTurn);
+        assert_eq!(l["b"].status, Status::Ready);
+        assert_eq!(l["c"].status, Status::Asking);
         assert!(parse_live(b"nope").is_none());
     }
 

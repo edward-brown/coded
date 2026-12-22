@@ -5,6 +5,7 @@ mod files;
 mod markdown;
 mod naming;
 mod paths;
+mod prs;
 mod repo;
 mod review;
 #[cfg(test)]
@@ -100,10 +101,12 @@ fn main_loop(
 ) -> Result<()> {
     const FRAME: Duration = Duration::from_millis(16);
     const TICK: Duration = Duration::from_secs(1);
+    const SPIN: Duration = Duration::from_millis(100);
     let (mut app, rx) = App::new(worktrees, extra);
     app.alerts = alerts;
     app.load_layout();
     app.load_seen();
+    app.load_looked();
     let tx = app.sender();
     std::thread::spawn(move || {
         while let Ok(e) = event::read() {
@@ -116,11 +119,13 @@ fn main_loop(
     let true_colour = matches!(var("COLORTERM").as_str(), "truecolor" | "24bit") || var("TERMINAL_EMULATOR").contains("JetBrains");
     let mut mouse = true;
     let mut last_tick = Instant::now();
+    let began = Instant::now();
     while !app.quit {
+        app.frame = (began.elapsed().as_millis() / SPIN.as_millis()) as usize;
         terminal.draw(|f| ui::draw(&mut app, f, true_colour))?;
         let drawn = Instant::now();
         // Wait for something to happen, then gather everything that arrives within one frame.
-        let mut wait = TICK;
+        let mut wait = if app.animating() { SPIN } else { TICK };
         loop {
             match rx.recv_timeout(wait) {
                 Ok(m) => app.handle(m),
