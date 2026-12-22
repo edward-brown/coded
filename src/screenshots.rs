@@ -1,4 +1,4 @@
-//! Draws the README's screenshots with the app's own drawing code, on a made-up project.
+//! Draws the screenshots in the README and `docs` with the app's own drawing code, on a made-up project.
 //!
 //! `cargo test` fails when they no longer match the app. To redraw them:
 //!
@@ -43,7 +43,10 @@ fn write(root: &Path, file: &str, text: &str) {
 }
 
 fn demo(name: &str) -> Demo {
-    let dir = std::env::temp_dir().join(format!("coded-shot-{}-{name}", std::process::id()));
+    // Numbered, as the tour draws some of the same ones again.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("coded-shot-{}-{n}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // macOS keeps its temporary folder behind a link, and git reports the real path.
@@ -117,14 +120,89 @@ fn check(name: &str, app: &mut App) {
     }
     let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_) | Dialog::Next(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
+    save_or_compare(name, &drawn);
+}
+
+fn save_or_compare(name: &str, drawn: &str) {
     let path = Path::new(OUT).join(format!("{name}.svg"));
     if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
         std::fs::create_dir_all(OUT).unwrap();
-        std::fs::write(&path, drawn).unwrap();
+        // In one go, as the tour may be reading it.
+        let part = path.with_extension(format!("{:?}.part", std::thread::current().id()));
+        std::fs::write(&part, drawn).unwrap();
+        std::fs::rename(part, &path).unwrap();
         return;
     }
     let saved = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(shapes(&saved) == shapes(&drawn), "{} is out of date. Run: UPDATE_SCREENSHOTS=1 cargo test screenshots", path.display());
+    assert!(shapes(&saved) == shapes(drawn), "{} is out of date. Run: UPDATE_SCREENSHOTS=1 cargo test screenshots", path.display());
+}
+
+/// The moving picture at the top of the README: other screenshots one after another, each with a caption.
+#[test]
+fn screenshots_tour() {
+    const EACH: usize = 4;
+    let frames: [(fn(), &str, &str); 6] = [
+        (screenshots_chat, "chat", "Pick a session, and its chat and files come with it"),
+        (screenshots_ticket, "ticket", "See how far each ticket has got"),
+        (screenshots_since, "since", "Read only what Claude has changed since you replied"),
+        (screenshots_writing, "writing", "Comment beside the code, and it goes straight to Claude"),
+        (screenshots_follow_up, "follow-up", "Then see which of those lines have changed"),
+        (screenshots_pipelines, "pipelines", "Approve the deploy without leaving"),
+    ];
+    let (n, total) = (frames.len(), frames.len() * EACH);
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1133 736\" width=\"1133\" height=\"736\" \
+         font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace\" font-size=\"14\">\n<style>\n\
+         .f {{ opacity: 0; animation: turn {total}s infinite }}\n\
+         .f0 {{ opacity: 1; animation-name: first }}\n\
+         @keyframes turn {{ 0%, {show:.2}% {{ opacity: 1 }} {gone:.2}%, 100% {{ opacity: 0 }} }}\n\
+         @keyframes first {{ 0%, {show:.2}% {{ opacity: 1 }} {gone:.2}%, {back:.2}% {{ opacity: 0 }} 100% {{ opacity: 1 }} }}\n",
+        show = 100.0 / n as f32,
+        gone = 100.0 / n as f32 + 1.0,
+        back = 99.0
+    );
+    for i in 1..n {
+        writeln!(out, ".f{i} {{ animation-delay: {}s }}", i * EACH).unwrap();
+    }
+    // Anyone who has asked for less movement gets the first picture.
+    out += "@media (prefers-reduced-motion: reduce) { .f { animation: none } }\n</style>\n<rect width=\"1133\" height=\"736\" rx=\"8\" fill=\"#15171c\"/>\n";
+    for (i, (draw, name, caption)) in frames.into_iter().enumerate() {
+        // Drawn first, so it isn't put together from out of date ones.
+        draw();
+        let shot = std::fs::read_to_string(Path::new(OUT).join(format!("{name}.svg"))).unwrap();
+        let shot = shapes(&shot).into_iter().skip(1).collect::<Vec<_>>().join("\n");
+        writeln!(out, "<g class=\"f f{i}\">\n<rect width=\"1133\" height=\"736\" rx=\"8\" fill=\"#15171c\"/>\n{shot}").unwrap();
+        writeln!(out, "<text x=\"24\" y=\"708\" font-size=\"20\" font-weight=\"bold\" fill=\"#ffffff\">{caption}</text>").unwrap();
+        for j in 0..n {
+            let colour = if j == i { "#f2b866" } else { "#343944" };
+            writeln!(out, "<rect x=\"{}\" y=\"696\" width=\"12\" height=\"12\" rx=\"6\" fill=\"{colour}\"/>", 1133 - 24 - (n - j) * 20 + 8).unwrap();
+        }
+        out += "</g>\n";
+    }
+    save_or_compare("tour", &(out + "</svg>\n"));
+}
+
+/// Links between the documents, and to headings in them, lead somewhere.
+#[test]
+fn documents_link_to_things_that_exist() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let anchors = |text: &str| -> Vec<String> {
+        let headings = text.lines().filter(|l| l.starts_with('#'));
+        headings.map(|l| l.trim_start_matches('#').trim().to_lowercase().replace(' ', "-").chars().filter(|c| c.is_alphanumeric() || "-_".contains(*c)).collect()).collect()
+    };
+    for file in ["README.md", "AGENTS.md", "docs/guide.md", "docs/tickets.md", "docs/azure-devops.md", "docs/how-it-works.md"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let markdown = text.split("](").skip(1).filter_map(|t| t.split_once(')')).map(|(to, _)| to);
+        let html = ["href=\"", "src=\""].into_iter().flat_map(|a| text.split(a).skip(1)).filter_map(|t| t.split_once('"')).map(|(to, _)| to);
+        for to in markdown.chain(html).filter(|t| !t.starts_with("http")) {
+            let (path, heading) = to.split_once('#').unwrap_or((to, ""));
+            let target = if path.is_empty() { root.join(file) } else { root.join(file).parent().unwrap().join(path) };
+            assert!(target.exists(), "{file} links to {to}, which isn't there");
+            if !heading.is_empty() {
+                assert!(anchors(&std::fs::read_to_string(&target).unwrap()).iter().any(|a| a == heading), "{file} links to {to}, but there's no such heading");
+            }
+        }
+    }
 }
 
 /// Just what's drawn, as tools may add metadata to image files.
