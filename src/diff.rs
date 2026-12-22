@@ -1,6 +1,6 @@
 //! Compares a worktree with where its branch began, or with its last commit.
 use crate::files::tree_order;
-use crate::repo::{self, git};
+use crate::repo::{self, git, git_with};
 use crate::viewer::{self, Line, TEXT};
 use anyhow::Result;
 use ratatui::style::Color;
@@ -15,12 +15,14 @@ pub enum Scope {
     Uncommitted,
     /// Only what's new since you last looked at a pull request.
     SinceLooked,
+    /// Only what has changed since you last replied to Claude.
+    SinceReply,
 }
 
 impl Scope {
     fn base(self, dir: &Path) -> String {
         match self {
-            Scope::Branch | Scope::SinceLooked => repo::base(dir),
+            Scope::Branch | Scope::SinceLooked | Scope::SinceReply => repo::base(dir),
             Scope::Uncommitted => "HEAD".into(),
         }
     }
@@ -114,14 +116,14 @@ impl FileDiff {
 
     /// Adds syntax colours, taken from the whole file so strings and comments come out right.
     /// The new text is on disk, or in the commit `to`.
-    fn colour(&mut self, dir: &Path, base: &str, to: Option<&str>) {
+    fn colour(&mut self, dir: &Path, base: &str, to: Option<&str>, kept: Option<&Path>) {
         let full = dir.join(&self.path);
         let new = match to {
             None => viewer::read(&full).map(|t| viewer::colour(&full, &t)).unwrap_or_default(),
-            Some(to) => viewer::colour(&full, &text_at(dir, to, &self.path)),
+            Some(to) => viewer::colour(&full, &text_at(dir, to, &self.path, kept)),
         };
         let old = if self.removed > 0 {
-            viewer::colour(&full, &text_at(dir, base, &self.path))
+            viewer::colour(&full, &text_at(dir, base, &self.path, kept))
         } else {
             vec![]
         };
@@ -136,23 +138,28 @@ impl FileDiff {
     }
 }
 
-fn text_at(dir: &Path, commit: &str, path: &Path) -> String {
-    let text = git(dir, &["show", &format!("{commit}:{}", path.to_string_lossy())]).unwrap_or_default();
+fn text_at(dir: &Path, commit: &str, path: &Path, kept: Option<&Path>) -> String {
+    let text = git_with(dir, &["show", &format!("{commit}:{}", path.to_string_lossy())], &also(kept)).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
 }
 
 fn run(dir: &Path, base: &str, context: usize, path: Option<&str>) -> Result<Vec<u8>> {
-    run_between(dir, &[base], context, path)
+    run_between(dir, &[base], context, path, None)
 }
 
-fn run_between(dir: &Path, commits: &[&str], context: usize, path: Option<&str>) -> Result<Vec<u8>> {
+/// Has git look for objects in another folder as well as the repository.
+fn also(kept: Option<&Path>) -> Vec<(&'static str, &Path)> {
+    kept.map(|k| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", k)).into_iter().collect()
+}
+
+fn run_between(dir: &Path, commits: &[&str], context: usize, path: Option<&str>, kept: Option<&Path>) -> Result<Vec<u8>> {
     let context = format!("-U{context}");
     let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", &context];
     args.extend(commits);
     args.push("--");
     args.extend(path);
-    git(dir, &args)
+    git_with(dir, &args, &also(kept))
 }
 
 fn untracked(dir: &Path) -> Vec<PathBuf> {
@@ -199,21 +206,34 @@ pub fn all(dir: &Path, scope: Scope, last: Option<u64>) -> Result<Option<(u64, V
 
 /// Colours every file. Ones that haven't changed since `before` keep the colours they had.
 pub fn colour_all(dir: &Path, scope: Scope, files: &mut [FileDiff], before: &[FileDiff]) {
-    colour_with(dir, &scope.base(dir), None, files, before);
+    colour_with(dir, &scope.base(dir), None, None, files, before);
 }
 
 /// The changes from one commit to another, in plain text.
 pub fn between(dir: &Path, from: &str, to: &str) -> Result<Vec<FileDiff>> {
-    let mut files = parse(&String::from_utf8_lossy(&run_between(dir, &[from, to], 3, None)?));
+    compare(dir, from, to, None)
+}
+
+/// The changes between two trees that may be kept outside the repository.
+pub fn between_kept(dir: &Path, from: &str, to: &str, kept: &Path) -> Result<Vec<FileDiff>> {
+    compare(dir, from, to, Some(kept))
+}
+
+fn compare(dir: &Path, from: &str, to: &str, kept: Option<&Path>) -> Result<Vec<FileDiff>> {
+    let mut files = parse(&String::from_utf8_lossy(&run_between(dir, &[from, to], 3, None, kept)?));
     files.sort_by(|a, b| tree_order(&a.path, &b.path));
     Ok(files)
 }
 
 pub fn colour_between(dir: &Path, from: &str, to: &str, files: &mut [FileDiff]) {
-    colour_with(dir, from, Some(to), files, &[]);
+    colour_with(dir, from, Some(to), None, files, &[]);
 }
 
-fn colour_with(dir: &Path, base: &str, to: Option<&str>, files: &mut [FileDiff], before: &[FileDiff]) {
+pub fn colour_kept(dir: &Path, from: &str, to: &str, kept: &Path, files: &mut [FileDiff], before: &[FileDiff]) {
+    colour_with(dir, from, Some(to), Some(kept), files, before);
+}
+
+fn colour_with(dir: &Path, base: &str, to: Option<&str>, kept: Option<&Path>, files: &mut [FileDiff], before: &[FileDiff]) {
     let mut left: Vec<&mut FileDiff> = Vec::new();
     for f in files.iter_mut().filter(|f| !f.items.is_empty()) {
         let same = |b: &&FileDiff| b.path == f.path && b.id == f.id && b.items.len() == f.items.len() && b.lines().zip(f.lines()).all(|(x, y)| x.plain() == y.plain());
@@ -231,7 +251,7 @@ fn colour_with(dir: &Path, base: &str, to: Option<&str>, files: &mut [FileDiff],
     let share = left.len().div_ceil(threads).max(1);
     std::thread::scope(|s| {
         for part in left.chunks_mut(share) {
-            s.spawn(move || part.iter_mut().for_each(|f| f.colour(dir, base, to)));
+            s.spawn(move || part.iter_mut().for_each(|f| f.colour(dir, base, to, kept)));
         }
     });
 }
@@ -246,7 +266,7 @@ pub fn one(dir: &Path, file: &Path) -> Option<FileDiff> {
     } else {
         parse(&String::from_utf8_lossy(&run(dir, &base, 1_000_000, Some(name)).ok()?)).pop()?
     };
-    f.colour(dir, &base, None);
+    f.colour(dir, &base, None, None);
     Some(f)
 }
 

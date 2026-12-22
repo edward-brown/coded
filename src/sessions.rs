@@ -38,6 +38,8 @@ pub struct Session {
     pub worktree: PathBuf,
     /// Unix seconds of the last message.
     pub last_active: i64,
+    /// The last thing you said to it, and when.
+    pub said: Option<(i64, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +63,7 @@ struct Transcript {
     /// The latest skill Claude started by itself.
     claude_skill: Option<(Kind, String)>,
     last_prompt_at: i64,
+    said: String,
     prompt: Option<String>,
     first_cwd: Option<String>,
     cwd: Option<String>,
@@ -183,6 +186,7 @@ impl Transcript {
                         self.last_active = self.last_active.max(t);
                         if v["origin"]["kind"] == "human" {
                             self.last_prompt_at = t;
+                            self.said = what_you_said(&v["message"]["content"]);
                         }
                     }
                 }
@@ -250,7 +254,7 @@ impl Transcript {
             .unwrap_or_else(|| "Untitled session".into());
         // Rider marks an archived session by its name.
         let archived = self.agent_name.as_ref().or(self.custom_title.as_ref()).is_some_and(|n| n.starts_with(ARCHIVED));
-        Some(Session { id, title: tidy(&title), ticket: String::new(), about: String::new(), kind: None, archived, start_dir, worktree, last_active: self.last_active })
+        Some(Session { id, title: tidy(&title), ticket: String::new(), about: String::new(), kind: None, archived, start_dir, worktree, last_active: self.last_active, said: (self.last_prompt_at > 0).then(|| (self.last_prompt_at, self.said.clone())) })
     }
 }
 
@@ -258,6 +262,15 @@ const ARCHIVED: &str = "[archived] ";
 
 fn tidy(title: &str) -> String {
     title.strip_prefix(ARCHIVED).unwrap_or(title).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Your message on one line, with a command as you typed it.
+fn what_you_said(content: &Value) -> String {
+    let parts = content.as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
+    let text = content.as_str().map_or_else(|| parts.collect::<Vec<_>>().join(" "), String::from);
+    let tag = |name: &str| Some(text.split_once(&format!("<{name}>"))?.1.split_once(&format!("</{name}>"))?.0.trim().to_string());
+    let text = tag("command-name").map(|c| format!("{c} {}", tag("command-args").unwrap_or_default())).unwrap_or(text);
+    text.split_whitespace().take(60).collect::<Vec<_>>().join(" ")
 }
 
 /// Reads the skill out of "<command-name>/cs-plan</command-name> <command-args>214</command-args>".
@@ -429,6 +442,15 @@ mod tests {
         assert_eq!(l["b"].status, Status::Ready);
         assert_eq!(l["c"].status, Status::Asking);
         assert!(parse_live(b"nope").is_none());
+    }
+
+    #[test]
+    fn remembers_what_you_said() {
+        let said = |v: Value| what_you_said(&v);
+        assert_eq!(said(serde_json::json!("Phase 2\n looks good")), "Phase 2 looks good");
+        assert_eq!(said(serde_json::json!([{"type": "image"}, {"type": "text", "text": "like this"}])), "like this");
+        assert_eq!(said(serde_json::json!("<command-message>cs-plan</command-message>\n<command-name>/cs-plan</command-name>\n<command-args>214</command-args>")), "/cs-plan 214");
+        assert_eq!(said(serde_json::json!("<command-name>/cs-pr</command-name>")).trim(), "/cs-pr");
     }
 
     #[test]

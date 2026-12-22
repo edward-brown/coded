@@ -659,6 +659,7 @@ impl App {
             start_dir: dir.clone(),
             worktree: dir.clone(),
             last_active: now(),
+            said: None,
         };
         self.fresh.push(s.clone());
         self.sessions.insert(0, s);

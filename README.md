@@ -205,7 +205,7 @@ one scroll. It updates as Claude works.
 | `x` | delete the comment under the cursor |
 | `S` | send the comments you've kept |
 | `o` | open the file at this line |
-| `u` | switch between everything on the branch and what isn't committed |
+| `u` | switch between everything on the branch, what isn't committed and what's new since you replied |
 
 In the list on the left:
 
@@ -218,6 +218,20 @@ In the list on the left:
 - In a pull request, `1 open` or `┃1` beside a file means it has one open discussion.
 
 A seen file stays folded until its changes are different.
+
+**Since you replied** shows only what Claude has changed since your last message, which is handy when it
+stops for review after each phase.
+
+![What Claude changed after being told to start phase 3, with that message at the top](docs/screenshots/since.svg)
+
+- It works by session, so two sessions in one worktree each count from your last message to them. If both
+  are changing files, it can't tell whose changes are whose.
+- A message sent while Claude is working doesn't restart the count. Answering a question doesn't either.
+- If Claude merges the main branch, files that only changed there are left out.
+- To compare, coded records the worktree as you press Enter. It keeps that in
+  `~/.local/state/coded/replies`, never in your repository, and replaces it at your next reply. Files that git
+  ignores aren't recorded.
+- Before your first message in a session that coded has seen, there's nothing to compare with.
 
 ### Pull requests
 
@@ -405,7 +419,8 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
   the same session file.
 - Claude Code locks the worktrees it makes and leaves the lock when a session ends. coded only
   ignores such a lock once that session's process has gone.
-- Pane sizes, which changes you've seen, and which pull request commits you've looked at are kept in `~/.local/state/coded`.
+- Pane sizes, which changes you've seen, which pull request commits you've looked at and what your files looked
+  like at your last reply are kept in `~/.local/state/coded`.
 - Quitting coded ends the sessions it opened. They can be resumed next time.
 
 ## Working on it
@@ -424,6 +439,7 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/markdown.rs` | Markdown preview |
 | `src/diff.rs` | comparing files |
 | `src/plan.rs`, `src/app/ticket.rs`, `src/ui/ticket.rs` | how far a ticket has got, and its page |
+| `src/since.rs`, `src/app/replies.rs` | what has changed since you replied |
 | `src/review.rs` | the list of changes, what you've seen and comments |
 | `src/prs.rs` | pull requests from Azure DevOps |
 | `src/app/prs.rs`, `src/ui/prs.rs` | keys and drawing for pull requests |

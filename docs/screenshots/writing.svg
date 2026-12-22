@@ -136,7 +136,7 @@
 <path d="M1095.6 39.0H1104.0" stroke="#343944" stroke-width="1"/>
 <path d="M1104.0 39.0H1112.4" stroke="#343944" stroke-width="1"/>
 <path d="M1112.4 39.0H1120.8" stroke="#343944" stroke-width="1"/>
-<rect x="860.4" y="48.0" width="126.0" height="18.0" fill="#2f3641"/>
+<rect x="700.8" y="48.0" width="126.0" height="18.0" fill="#2f3641"/>
 <text x="20.4" y="61.5" fill="#a3a9b5" textLength="67.2">Sessions</text>
 <text x="247.2" y="61.5" fill="#f2b866" textLength="8.4">?</text>
 <text x="264.0" y="61.5" fill="#f2b866" textLength="8.4">1</text>
@@ -147,11 +147,14 @@
 <text x="448.8" y="61.5" fill="#a3a9b5" textLength="42.0">files</text>
 <text x="507.6" y="61.5" fill="#8fd19e" textLength="25.2">+71</text>
 <text x="541.2" y="61.5" fill="#ff9d94" textLength="16.8">-4</text>
-<text x="868.8" y="61.5" fill="#ffffff" font-weight="bold" textLength="25.2">All</text>
-<text x="902.4" y="61.5" fill="#ffffff" font-weight="bold" textLength="16.8">on</text>
-<text x="927.6" y="61.5" fill="#ffffff" font-weight="bold" textLength="50.4">branch</text>
-<text x="994.8" y="61.5" fill="#a3a9b5" textLength="25.2">Not</text>
-<text x="1028.4" y="61.5" fill="#a3a9b5" textLength="75.6">committed</text>
+<text x="709.2" y="61.5" fill="#ffffff" font-weight="bold" textLength="25.2">All</text>
+<text x="742.8" y="61.5" fill="#ffffff" font-weight="bold" textLength="16.8">on</text>
+<text x="768.0" y="61.5" fill="#ffffff" font-weight="bold" textLength="50.4">branch</text>
+<text x="835.2" y="61.5" fill="#a3a9b5" textLength="25.2">Not</text>
+<text x="868.8" y="61.5" fill="#a3a9b5" textLength="75.6">committed</text>
+<text x="961.2" y="61.5" fill="#a3a9b5" textLength="42.0">Since</text>
+<text x="1011.6" y="61.5" fill="#a3a9b5" textLength="25.2">you</text>
+<text x="1045.2" y="61.5" fill="#a3a9b5" textLength="58.8">replied</text>
 <text x="20.4" y="79.5" fill="#8f96a3" textLength="75.6">Happening</text>
 <text x="104.4" y="79.5" fill="#8f96a3" textLength="25.2">now</text>
 <path d="M343.8 66.0V84.0" stroke="#343944" stroke-width="1"/>

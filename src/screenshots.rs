@@ -87,6 +87,7 @@ fn demo(name: &str) -> Demo {
         worktree: worktree.into(),
         // Half a minute in, so the age can't tick over while drawing.
         last_active: now - minutes * 60 - 30,
+        said: None,
     };
     app.sessions = vec![
         session("a", "214 - Gift cards - Implement", Some(Kind::Implement), &gift, 2),
@@ -296,6 +297,29 @@ fn screenshots_writing() {
     press(&mut d.app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Char('v'), KeyCode::Down, KeyCode::Enter]);
     d.app.handle(Msg::Input(Event::Paste("What if the card belongs to someone else?\n\nAdd a test where the code is real but another customer bought it.".into())));
     check("writing", &mut d.app);
+}
+
+#[test]
+fn screenshots_since() {
+    let mut d = demo("since");
+    let gift = d.app.worktree();
+    let ago = |m: i64| crate::app::now() - m * 60 - 30;
+    let reply = crate::since::Reply::take(&gift, d.dir.join("reply"), ago(9)).unwrap();
+    // What Claude does for phase 3.
+    write(&gift, "src/Refunds/RefundService.cs", REFUNDS);
+    write(&gift, "tests/Refunds/RefundTests.cs", "public class RefundTests\n{\n    // A card that is used up gets its money back\n}\n");
+    let s = d.app.sessions.iter_mut().find(|s| s.id == "a").unwrap();
+    s.said = Some((ago(9), "Phase 2 looks good. Start phase 3".into()));
+    let (now, mut files) = reply.changes(None).unwrap().unwrap();
+    reply.colour(&now, &mut files, &[]);
+    d.app.replies.insert("a".into(), reply);
+    d.app.review_now();
+    press(&mut d.app, &[KeyCode::Char('u'), KeyCode::Char('u')]);
+    d.app.handle(Msg::Diffs(gift, crate::diff::Scope::SinceReply, files));
+    check("since", &mut d.app);
+    // Another session on the same files has its own replies, and none here.
+    d.app.selected = Some("e".into());
+    assert!(d.app.reply().is_none());
 }
 
 #[test]
@@ -746,6 +770,25 @@ var fromGift = Math.Min(giftCard.Balance, order.Total);
 ## Changes during implementation
 
 - 2026-12-21: A used-up card is kept, so refunds have somewhere to go
+";
+
+const REFUNDS: &str = "\
+namespace Paperback.Refunds;
+
+public sealed class RefundService(IPayments payments, IGiftCards giftCards)
+{
+    public async Task RefundAsync(Order order)
+    {
+        // A gift card gets back what it paid, and the payment card gets the rest
+        var spent = await giftCards.SpentOnAsync(order.Id);
+        foreach (var use in spent)
+        {
+            await giftCards.AddAsync(use.Card, use.Amount);
+        }
+
+        await payments.RefundAsync(order.Id, order.Total - spent.Sum(use => use.Amount));
+    }
+}
 ";
 
 const CODE_BEFORE: &str = "\

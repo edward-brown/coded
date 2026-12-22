@@ -4,6 +4,17 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.15.0 - 2026-12-22
+
+### Added
+
+- "Since you replied" in the changes shows only what Claude has done since your last message, with the message
+  at the top. Press `u` until you get to it.
+
+### Changed
+
+- `u` in the changes now goes round three choices instead of two.
+
 ## 0.14.0 - 2026-12-22
 
 ### Added

@@ -4,6 +4,7 @@ mod next;
 mod outbox;
 mod pipes;
 mod prs;
+mod replies;
 mod ticket;
 
 use crate::files::Tree;
@@ -18,7 +19,8 @@ use crate::prs::Remote;
 use crate::review::{self, At, Branch, Note, Review};
 use crate::repo::{self, Change, Worktree};
 use crate::sessions::{self, Live, Session, Status};
-use crate::term::Term;
+use crate::since::Reply;
+use crate::term::{Prompt, Term};
 use crate::tidy::{self, Candidate, State};
 use crate::viewer::{self, Doc};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -56,6 +58,8 @@ pub enum Msg {
     Tidy(Vec<Candidate>),
     Diffs(PathBuf, Scope, Vec<FileDiff>),
     Tidied(usize, Vec<String>),
+    /// What the files looked like as you replied to a session, and when.
+    Recorded(String, i64, Option<Reply>),
     News(News),
     Pipes(PipeNews),
 }
@@ -466,6 +470,9 @@ pub struct App {
     history: Vec<(PathBuf, usize)>,
     /// Waiting for a session to be able to take them.
     outbox: Vec<Outgoing>,
+    /// The last reply to each session, and those that may turn out to be one.
+    pub replies: HashMap<String, Reply>,
+    pending: HashMap<String, replies::Pending>,
     trees: HashMap<PathBuf, Tree>,
     /// Worktree picked by hand for a session, until the session moves by itself.
     pinned: HashMap<String, (PathBuf, PathBuf)>,
@@ -475,7 +482,7 @@ pub struct App {
     tx: Sender<Msg>,
     watch: Sender<PathBuf>,
     /// Asks for a comparison. Absent in tests.
-    diffs: Option<Sender<(PathBuf, Scope)>>,
+    diffs: Option<Sender<(PathBuf, Scope, Option<Reply>)>>,
     next_id: u64,
 }
 
@@ -548,6 +555,8 @@ impl App {
             drag: None,
             history: vec![],
             outbox: vec![],
+            replies: HashMap::new(),
+            pending: HashMap::new(),
             trees: HashMap::new(),
             pinned: HashMap::new(),
             fresh: vec![],
@@ -683,8 +692,11 @@ impl App {
         if !self.prs.on && (self.side == Side::Changes || self.reviewing) {
             let w = self.worktree();
             let scope = self.reviews.get(&w).map_or(Scope::Branch, |r| r.scope);
-            if let Some(d) = &self.diffs {
-                let _ = d.send((w, scope));
+            let reply = self.reply().filter(|_| scope == Scope::SinceReply).cloned();
+            if scope == Scope::SinceReply && reply.is_none() {
+                let _ = self.tx.send(Msg::Diffs(w, scope, vec![]));
+            } else if let Some(d) = &self.diffs {
+                let _ = d.send((w, scope, reply));
             }
         }
     }
@@ -880,6 +892,7 @@ impl App {
                     t.items = Some(items);
                 }
             }
+            Msg::Recorded(id, at, reply) => self.recorded(id, at, reply),
             Msg::News(n) => {
                 self.news(n);
                 self.find_anything();
@@ -927,9 +940,13 @@ impl App {
             self.worktrees = worktrees;
         }
         self.live_failed = live.is_none();
-        self.live_known = true;
+        let first = !std::mem::replace(&mut self.live_known, true);
         let was = std::mem::replace(&mut self.live, live.unwrap_or_default());
         self.alert(&was);
+        // At the start there's no telling how long they've been working.
+        if !first {
+            self.spot_replies(&was);
+        }
         // "/clear" and "/resume" give a running process a different session.
         for (id, l) in &self.live {
             let old = self.terms.iter().find(|(k, t)| t.pid == Some(l.pid) && *k != id).map(|(k, _)| k.clone());
@@ -976,6 +993,7 @@ impl App {
             self.watch_current();
         }
         self.tree().refresh();
+        self.settle_replies();
         if std::mem::take(&mut self.start_when_known) {
             self.open_session();
         }
@@ -1190,6 +1208,7 @@ impl App {
             start_dir: dir.clone(),
             worktree: dir.clone(),
             last_active: now(),
+            said: None,
         };
         self.fresh.push(s.clone());
         self.sessions.insert(0, s);
@@ -1662,6 +1681,9 @@ impl App {
             return self.ticket_key(k);
         }
         let Some(id) = self.selected.clone() else { return };
+        if k.code == KeyCode::Enter && self.terms.get(&id).is_some_and(|t| matches!(t.prompt(), Prompt::Holds(_))) {
+            self.about_to_reply(&id);
+        }
         match self.terms.get(&id) {
             Some(t) => t.key(k),
             None if k.code == KeyCode::Enter => self.open_session(),
@@ -1769,6 +1791,7 @@ impl App {
                 let now = self.review().scope;
                 let other = match now {
                     Scope::Branch if !self.prs.on => Scope::Uncommitted,
+                    Scope::Uncommitted => Scope::SinceReply,
                     Scope::Branch if self.prs.current().and_then(|p| self.prs.since(p)).is_some() => Scope::SinceLooked,
                     Scope::Branch => return self.say("There's nothing newer than when you last looked."),
                     _ => Scope::Branch,
@@ -2252,16 +2275,33 @@ fn spawn_change_watcher(tx: Sender<Msg>) -> Sender<PathBuf> {
 }
 
 /// Compares worktrees when asked. Answers twice: at once in plain text, then with colours.
-fn spawn_differ(tx: Sender<Msg>) -> Sender<(PathBuf, Scope)> {
-    let (ask, rx) = channel::<(PathBuf, Scope)>();
+fn spawn_differ(tx: Sender<Msg>) -> Sender<(PathBuf, Scope, Option<Reply>)> {
+    let (ask, rx) = channel::<(PathBuf, Scope, Option<Reply>)>();
     std::thread::spawn(move || {
         let mut last: Option<(PathBuf, Scope, u64)> = None;
         let mut before: Vec<FileDiff> = vec![];
+        // The same, for changes since a reply.
+        let mut since: Option<(Reply, String)> = None;
         while let Ok(mut want) = rx.recv() {
             while let Ok(newer) = rx.try_recv() {
                 want = newer;
             }
-            let (dir, scope) = want;
+            let (dir, scope, reply) = want;
+            if let Some(r) = reply {
+                let known = since.as_ref().filter(|(was, _)| *was == r && last.is_none()).map(|(_, now)| now.as_str());
+                let Ok(Some((now, mut files))) = r.changes(known) else { continue };
+                if known.is_none() {
+                    before.clear();
+                    let _ = tx.send(Msg::Diffs(dir.clone(), scope, files.clone()));
+                }
+                r.colour(&now, &mut files, &before);
+                before = files.clone();
+                (last, since) = (None, Some((r, now)));
+                if tx.send(Msg::Diffs(dir, scope, files)).is_err() {
+                    return;
+                }
+                continue;
+            }
             let known = last.as_ref().filter(|(d, s, _)| *d == dir && *s == scope).map(|(.., n)| *n);
             let Ok(Some((seal, mut files))) = diff::all(&dir, scope, known) else { continue };
             last = Some((dir.clone(), scope, seal));

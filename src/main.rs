@@ -14,6 +14,7 @@ mod review;
 #[cfg(test)]
 mod screenshots;
 mod sessions;
+mod since;
 mod term;
 mod tidy;
 mod ui;
@@ -122,6 +123,7 @@ fn main_loop(
     app.alerts = alerts;
     app.load_layout();
     app.load_seen();
+    app.load_replies();
     app.load_looked();
     if no_shift {
         app.say("This terminal doesn't report Shift on its own. Ctrl-G Space opens the anything menu.");

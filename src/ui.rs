@@ -171,7 +171,10 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     let files = Rect { y: sessions.bottom() + 2, height: body.bottom().saturating_sub(sessions.bottom() + 2), ..left };
     let pane = Rect { y: right.y + 2, height: right.height - 2, x: right.x + 1, width: right.width - 1 };
     // A pull request's changes have their own heading under its name.
-    let sub = if !app.pipes.on && app.prs.on && app.reviewing && app.file.is_none() { 1 } else { 0 };
+    let changes = !app.pipes.on && app.reviewing && app.file.is_none();
+    let since = changes && !app.prs.on && app.reply().is_some() && app.reviews.get(&app.worktree()).is_some_and(|r| r.scope == Scope::SinceReply);
+    // The changes since you replied start with what you said.
+    let sub = if since { 3 } else if changes && app.prs.on { 1 } else { 0 };
     let main = Rect { y: pane.y + sub, height: pane.height - sub, ..pane };
     let split = Rect { y: files.y - 1, height: 1, ..files };
     app.buttons.clear();
@@ -212,7 +215,10 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
         draw_file(app, buf, title, main);
         None
     } else if app.reviewing {
-        draw_review(app, buf, if sub > 0 { inset(Rect { height: 1, ..pane }, 1) } else { title }, main);
+        if since {
+            draw_reply(app, buf, inset(Rect { height: 2, ..pane }, 1));
+        }
+        draw_review(app, buf, if app.prs.on { inset(Rect { height: 1, ..pane }, 1) } else { title }, main);
         None
     } else if app.on_overview() || (app.prs.on && app.prs.current().is_none()) {
         prs::draw_overview(app, buf, main);
@@ -583,12 +589,27 @@ fn draw_changes(f: &mut FileView, buf: &mut Buffer, area: Rect) {
     (f.drawn, f.links) = (drawn, vec![]);
 }
 
+/// What you last said, above what Claude has changed since.
+fn draw_reply(app: &App, buf: &mut Buffer, area: Rect) {
+    let (Some(r), Some(s)) = (app.reply(), app.current()) else { return };
+    fill(buf, area, BAR);
+    let working = matches!(app.status(&s.id), Status::Working | Status::Asking);
+    let then = if working { "Claude hasn't finished yet".to_string() } else { format!("Claude finished {}", ago(s.last_active)) };
+    put(buf, area, 0, 0, "┃", fg(BLUE));
+    put(buf, area, 0, 1, "┃", fg(BLUE));
+    put(buf, area, 2, 0, &fit(&format!("You replied {}. {then}. This is what has changed in between.", ago(r.at)), area.width - 3), fg(DIM));
+    // The transcript may not have caught up with the reply.
+    let said = s.said.as_ref().filter(|(at, _)| *at >= r.at - 5).map_or("", |(_, t)| t);
+    put(buf, area, 2, 1, &fit(said, area.width - 3), fg(TEXT));
+}
+
 fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     let seen = app.seen.clone();
     let focused = app.focus == Focus::Main;
     let on_pr = app.prs.on;
     let problem = app.prs.files_problem.clone().filter(|(id, _)| on_pr && Some(*id) == app.prs.selected).map(|(_, e)| e);
     let newer = app.prs.current().and_then(|p| app.prs.since(p)).is_some();
+    let replied = app.reply().is_some();
     let r = app.review();
     r.lay_out(area.width.saturating_sub(DIFF_GUTTER) as usize, &seen);
     let x = if on_pr { 0 } else { put(buf, title, 0, 0, "Changes", fg(WHITE).add_modifier(Modifier::BOLD)) + 2 };
@@ -609,6 +630,8 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
             (_, Scope::SinceLooked) => "Nothing has changed since you last looked.",
             (_, Scope::Branch) => "This worktree has no changes.",
             (_, Scope::Uncommitted) => "Everything is committed.",
+            (_, Scope::SinceReply) if replied => "Nothing has changed since you last replied.",
+            (_, Scope::SinceReply) => "This fills in from the next time you reply to Claude here.",
         };
         put(buf, area, 1, 1, text, fg(DIM));
         for (y, l) in crate::review::words(problem.as_deref().unwrap_or(""), area.width as usize - 2).iter().enumerate() {
@@ -687,12 +710,16 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
         }
     }
     let scope = r.scope;
-    let scopes = match (on_pr, newer) {
+    let mut scopes = match (on_pr, newer) {
         (true, false) => return,
-        (true, true) => [("Everything", Scope::Branch), ("Since you last looked", Scope::SinceLooked)],
-        _ => [("All on branch", Scope::Branch), ("Not committed", Scope::Uncommitted)],
+        (true, true) => vec![("Everything", Scope::Branch), ("Since you last looked", Scope::SinceLooked)],
+        _ => vec![("All on branch", Scope::Branch), ("Not committed", Scope::Uncommitted), ("Since you replied", Scope::SinceReply)],
     };
-    segments(buf, title, &scopes.map(|(t, s)| (t, s == scope, Button::Scope(s))), &mut app.buttons);
+    if !on_pr && title.width < 80 {
+        scopes = vec![("Branch", Scope::Branch), ("Uncommitted", Scope::Uncommitted), ("New", Scope::SinceReply)];
+    }
+    let scopes: Vec<_> = scopes.into_iter().map(|(t, s)| (t, s == scope, Button::Scope(s))).collect();
+    segments(buf, title, &scopes, &mut app.buttons);
 }
 
 fn draw_files(app: &mut App, buf: &mut Buffer, area: Rect) {

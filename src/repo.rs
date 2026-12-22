@@ -18,12 +18,18 @@ pub enum Change {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    git_with(dir, args, &[])
+}
+
+/// With environment variables that point git at other files.
+pub fn git_with(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(dir)
         .args(["-c", "core.quotepath=off"])
         .args(args)
+        .envs(env.iter().copied())
         .output()
         .context("could not run git")?;
     if !out.status.success() {

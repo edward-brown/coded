@@ -140,6 +140,8 @@ impl App {
                 }
                 Next::Retry => o.pasted = None,
                 Next::Send => {
+                    self.about_to_reply(&o.id);
+                    let Some(t) = self.terms.get(&o.id) else { continue };
                     t.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
                     self.say(match o.comments.map(|c| c.1.len()) {
                         None => "Sent it to Claude",
