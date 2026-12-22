@@ -8,7 +8,7 @@ use crate::markdown::Row;
 use crate::naming::{self, Kind};
 use crate::paths;
 use crate::prs::Remote;
-use crate::review::{self, At, Note, Review};
+use crate::review::{self, At, Branch, Note, Review};
 use crate::repo::{self, Change, Worktree};
 use crate::sessions::{self, Live, Session, Status};
 use crate::term::Term;
@@ -391,8 +391,8 @@ pub struct App {
     pub seen: std::collections::HashSet<u64>,
     /// Tabs and switches as last drawn.
     pub buttons: Vec<(Rect, Button)>,
-    /// The file drawn on each row of the list of changes.
-    pub change_list: Vec<Option<usize>>,
+    /// What was drawn on each row of the list of changes.
+    pub change_list: Vec<Branch>,
     pub list_scroll: usize,
     pub archived_count: usize,
     /// Everything found, archived or not.
@@ -1478,6 +1478,8 @@ impl App {
                 KeyCode::Up | KeyCode::Char('k') => self.review_step(|r, _| r.next_file(false)),
                 KeyCode::Down | KeyCode::Char('j') => self.review_step(|r, _| r.next_file(true)),
                 KeyCode::Char(' ') => self.toggle_seen(),
+                KeyCode::Left | KeyCode::Char('h') => self.review_step(|r, seen| r.step_folder(false, seen)),
+                KeyCode::Right | KeyCode::Char('l') => self.review_step(|r, seen| r.step_folder(true, seen)),
                 KeyCode::Enter | KeyCode::Tab => self.show_changes_tab(),
                 KeyCode::Esc => self.leave(),
                 _ => {}
@@ -1939,10 +1941,16 @@ impl App {
             }
             self.session_scroll = self.session_scroll.saturating_add_signed(wheel).min(max);
         } else if files.contains(at) && self.side == Side::Changes {
-            if click && let Some(Some(f)) = self.change_list.get((m.row - files.y) as usize).copied() {
-                self.focus = Focus::Main;
-                self.review_step(|r, _| r.show_file(f));
-                self.review().show_file(f);
+            if click {
+                match self.change_list.get((m.row - files.y) as usize).cloned() {
+                    Some(Branch::File { at, .. }) => {
+                        self.focus = Focus::Main;
+                        self.review_step(|r, _| r.show_file(at));
+                        self.review().show_file(at);
+                    }
+                    Some(Branch::Folder { path, open, .. }) => self.review().set_folder(path, !open),
+                    None => {}
+                }
             }
             self.list_scroll = self.list_scroll.saturating_add_signed(wheel);
         } else if files.contains(at) {

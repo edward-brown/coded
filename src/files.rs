@@ -1,5 +1,6 @@
 //! The file explorer. Folders are read from disk only while they are open.
 use crate::repo::Change;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,20 @@ pub struct Tree {
 
 /// With more changed files than this, opening all their folders would bury the tree.
 const AUTO_OPEN_LIMIT: usize = 15;
+
+/// The order files have in a tree: folders before files, and capitals ignored.
+pub fn tree_order(a: &Path, b: &Path) -> Ordering {
+    let (mut a, mut b) = (a.components().peekable(), b.components().peekable());
+    loop {
+        let (x, y) = match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x == y => continue,
+            (Some(x), Some(y)) => (x, y),
+            (x, y) => return x.is_some().cmp(&y.is_some()),
+        };
+        let name = |c: std::path::Component| c.as_os_str().to_string_lossy().to_lowercase();
+        return b.peek().is_some().cmp(&a.peek().is_some()).then_with(|| name(x).cmp(&name(y))).then(x.cmp(&y));
+    }
+}
 
 impl Tree {
     pub fn new(root: PathBuf) -> Self {
@@ -87,7 +102,9 @@ impl Tree {
 
     /// Changed files that still exist, in order.
     pub fn changed(&self) -> Vec<PathBuf> {
-        self.changes.iter().flatten().map(|(p, _)| self.root.join(p)).collect()
+        let mut files: Vec<&PathBuf> = self.changes.iter().flatten().map(|(p, _)| p).collect();
+        files.sort_by(|a, b| tree_order(a, b));
+        files.into_iter().map(|p| self.root.join(p)).collect()
     }
 
     pub fn move_by(&mut self, by: isize) {
@@ -146,6 +163,13 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puts_folders_before_files() {
+        let mut p: Vec<&Path> = ["b.cs", "src/z.cs", "Docs/a.md", "src/Orders/x.cs", "src/Api/y.cs", "A.cs"].map(Path::new).to_vec();
+        p.sort_by(|a, b| tree_order(a, b));
+        assert_eq!(p, ["Docs/a.md", "src/Api/y.cs", "src/Orders/x.cs", "src/z.cs", "A.cs", "b.cs"].map(Path::new));
+    }
 
     #[test]
     fn opens_to_changed_files_and_keeps_the_selection() {

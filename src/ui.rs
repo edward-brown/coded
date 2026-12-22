@@ -5,7 +5,7 @@ use crate::app::{App, Areas, Button, DIFF_GUTTER, Dialog, Entry, Field, FileView
 use crate::diff::{self, DiffLine, Item, Scope};
 use crate::naming::Kind;
 use crate::repo::Change;
-use crate::review::{At, Row};
+use crate::review::{At, Branch, Row};
 use crate::sessions::Session;
 use crate::sessions::Status;
 use crate::tidy::State;
@@ -415,7 +415,7 @@ fn draw_side_tabs(app: &mut App, buf: &mut Buffer, area: Rect) {
     }
 }
 
-/// The changed files, under the folder each one is in.
+/// The changed files as folders.
 fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
     if app.prs.on && app.prs.current().is_none() {
         app.change_list.clear();
@@ -425,64 +425,89 @@ fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
     let (reviewing, seen) = (app.reviewing && app.file.is_none(), app.seen.clone());
     let r = app.review();
     let current = r.file().filter(|_| reviewing);
-    let mut rows: Vec<Result<usize, String>> = Vec::new();
-    let mut folder = None;
-    for (i, f) in r.files.iter().enumerate() {
-        if folder != Some(f.path.parent()) {
-            folder = Some(f.path.parent());
-            let name = f.path.parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty());
-            rows.push(Err(name.unwrap_or_else(|| "Top folder".into())));
-        }
-        rows.push(Ok(i));
-    }
+    let moved = r.list_file(current);
+    let rows = r.tree(current, &seen);
     if rows.is_empty() {
         let text = if r.loaded { "Nothing has changed." } else if problem { "Couldn't compare them." } else { "Comparing" };
         put(buf, inset(area, 1), 0, 0, text, fg(FAINT));
     }
-    let open = |f: &diff::FileDiff| r.threads.iter().filter(|t| t.open && t.file.as_ref() == Some(&f.path)).count();
-    let files: Vec<_> = r.files.iter().map(|f| (f.path.clone(), f.what, f.added, f.removed, seen.contains(&f.id), open(f))).collect();
+    // The file being read, or the closed folder it's in.
+    let path = current.map(|c| r.files[c].path.clone());
+    let at = rows.iter().rposition(|b| match b {
+        Branch::File { at, .. } => Some(*at) == current,
+        Branch::Folder { path: d, open, .. } => !open && path.as_ref().is_some_and(|p| p.starts_with(d)),
+    });
     let height = area.height as usize;
-    // Follow the file being read.
-    let at = current.and_then(|c| rows.iter().position(|r| *r == Ok(c)));
     let mut scroll = app.list_scroll.min(rows.len().saturating_sub(height));
-    if let Some(at) = at {
+    if let Some(at) = at.filter(|_| moved) {
         scroll = scroll.min(at.saturating_sub(1)).max((at + 1).saturating_sub(height));
     }
     app.list_scroll = scroll;
-    app.change_list = rows.iter().skip(scroll).take(height).map(|r| r.as_ref().ok().copied()).collect();
-    for (y, row) in rows.iter().skip(scroll).take(height).enumerate() {
+    let r = app.review();
+    for (y, (i, row)) in rows.iter().enumerate().skip(scroll).take(height).enumerate() {
         let line = Rect { y: area.y + y as u16, height: 1, ..area };
-        let i = match row {
-            Err(folder) => {
-                let line = inset(line, 1);
-                put(buf, line, 0, 0, &fit_left(folder, line.width), fg(FAINT));
-                continue;
+        let line_in = inset(line, 1);
+        let counts = |buf: &mut Buffer, start: u16, note: &str, threads: usize, added: usize, removed: usize| {
+            // Lined up on the right, so the totals read as columns.
+            let removed = if removed > 0 { format!(" -{removed}") } else { String::new() };
+            let plus = if added > 0 || !removed.is_empty() { format!("+{added}") } else { String::new() };
+            // In a narrow list, the name matters more than the word.
+            let room = line_in.width.saturating_sub(start + width(&plus) + width(&removed) + 3);
+            let open = match threads {
+                0 => String::new(),
+                n if width(&format!("{n} open")) <= room => format!("{n} open"),
+                n => format!("┃{n}"),
+            };
+            let parts = [(note.to_string(), DIM), (open, AMBER), (plus, GREEN)];
+            let parts: Vec<_> = parts.into_iter().filter(|(t, _)| !t.is_empty()).collect();
+            let total = parts.iter().map(|(t, _)| width(t) + 2).sum::<u16>().saturating_sub(2) + width(&removed);
+            let mut x = line_in.width.saturating_sub(total);
+            for (n, (text, colour)) in parts.iter().enumerate() {
+                x = put(buf, line_in, if n > 0 { x + 2 } else { x }, 0, text, fg(*colour));
             }
-            Ok(i) => *i,
+            put(buf, line_in, x, 0, &removed, fg(RED));
+            line_in.width.saturating_sub(total)
         };
-        if current == Some(i) {
-            fill(buf, line, SELECTED);
+        let indent = |depth: usize| 2 + (depth as u16 * 2).min(line_in.width / 2);
+        match row {
+            Branch::Folder { name, depth, open, files, seen, added, removed, threads, .. } => {
+                if at == Some(i) {
+                    fill(buf, line, FAINT_SELECTED);
+                }
+                let all = seen == files;
+                if all {
+                    put(buf, line_in, 0, 0, "✓", fg(GREEN));
+                }
+                let note = if all || *files < 2 { String::new() } else { format!("{seen}/{files}") };
+                let end = if *open { counts(buf, 0, &note, 0, 0, 0) } else { counts(buf, indent(*depth) + 2 + width(name), &note, *threads, *added, *removed) };
+                let x = indent(*depth);
+                put(buf, line_in, x, 0, if *open { "▾" } else { "▸" }, fg(FAINT));
+                put(buf, line_in, x + 2, 0, &fit_left(name, end.saturating_sub(x + 3)), fg(if all { DIM } else { TEXT }));
+            }
+            Branch::File { at: f, depth } => {
+                if at == Some(i) {
+                    fill(buf, line, SELECTED);
+                }
+                let file = &r.files[*f];
+                let seen = seen.contains(&file.id);
+                if seen {
+                    put(buf, line_in, 0, 0, "✓", fg(GREEN));
+                }
+                let threads = r.threads.iter().filter(|t| t.open && t.file.as_ref() == Some(&file.path)).count();
+                let x = indent(*depth) + 2;
+                let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+                let end = counts(buf, x + width(&name), "", threads, file.added, file.removed);
+                let colour = match file.what {
+                    _ if seen => DIM,
+                    diff::What::New => GREEN,
+                    diff::What::Edited => BLUE,
+                    diff::What::Deleted => RED,
+                };
+                put(buf, line_in, x, 0, &fit(&name, end.saturating_sub(x + 1)), fg(colour));
+            }
         }
-        let line = inset(line, 1);
-        let (path, what, added, removed, seen, open) = &files[i];
-        if *seen {
-            put(buf, line, 0, 0, "✓", fg(GREEN));
-        }
-        let (plus, minus) = (format!("+{added}"), if *removed > 0 { format!(" -{removed}") } else { String::new() });
-        let colour = match what {
-            diff::What::New => GREEN,
-            diff::What::Edited => BLUE,
-            diff::What::Deleted => RED,
-        };
-        let counts = width(&plus) + width(&minus);
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let open = if *open > 0 { format!("{open} open  ") } else { String::new() };
-        let room = line.width.saturating_sub(counts + width(&open) + 3);
-        put(buf, line, 2, 0, &fit(&name, room), fg(if *seen { DIM } else { colour }));
-        put(buf, line, line.width.saturating_sub(counts + width(&open)), 0, &open, fg(AMBER));
-        let x = put(buf, line, line.width.saturating_sub(counts), 0, &plus, fg(GREEN));
-        put(buf, line, x, 0, &minus, fg(RED));
     }
+    app.change_list = rows.into_iter().skip(scroll).take(height).collect();
 }
 
 /// One row of a comparison: both line numbers, the sign and the text.

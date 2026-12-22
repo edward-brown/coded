@@ -3,7 +3,8 @@ use crate::diff::{self, FileDiff, Item, Kind, Scope};
 use crate::prs::Thread;
 use crate::viewer::{Line, TEXT, clean};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use unicode_width::UnicodeWidthStr;
 
 /// What a row on screen belongs to. The numbers are the file, then the item or comment.
@@ -46,6 +47,25 @@ pub struct Note {
     pub text: String,
 }
 
+/// A row of the changed files, drawn as folders.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Branch {
+    Folder {
+        path: PathBuf,
+        /// Has several parts when each folder only holds the next.
+        name: String,
+        depth: usize,
+        open: bool,
+        files: usize,
+        seen: usize,
+        added: usize,
+        removed: usize,
+        /// Open discussions on a pull request.
+        threads: usize,
+    },
+    File { at: usize, depth: usize },
+}
+
 pub struct Review {
     pub scope: Scope,
     pub loaded: bool,
@@ -58,6 +78,11 @@ pub struct Review {
     pub scroll: usize,
     unfolded: HashSet<PathBuf>,
     folded: HashSet<PathBuf>,
+    /// Folders in the list of files that you opened or closed by hand.
+    opened: HashSet<PathBuf>,
+    closed: HashSet<PathBuf>,
+    /// The file the list last brought into view.
+    listed: Option<PathBuf>,
     rows: Vec<Row>,
     width: usize,
 }
@@ -75,6 +100,9 @@ impl Review {
             scroll: 0,
             unfolded: HashSet::new(),
             folded: HashSet::new(),
+            opened: HashSet::new(),
+            closed: HashSet::new(),
+            listed: None,
             rows: vec![],
             width: 0,
         }
@@ -288,9 +316,88 @@ impl Review {
         self.anchor = None;
         self.folded.remove(&path);
         self.unfolded.remove(&path);
+        // Finishing a folder closes it, even if you'd opened it before.
+        self.opened.retain(|d| !path.starts_with(d));
         self.build(seen);
         let next = (f + 1..self.files.len()).find(|n| !seen.contains(&self.files[*n].id)).filter(|_| now);
         self.show_file(next.unwrap_or(f));
+    }
+
+    /// The files as folders. A folder closes once you've seen everything in it, unless you're in it.
+    pub fn tree(&self, current: Option<usize>, seen: &HashSet<u64>) -> Vec<Branch> {
+        let mut out = Vec::new();
+        self.grow(0..self.files.len(), Path::new(""), 0, current, seen, &mut out);
+        out
+    }
+
+    /// Adds what's in one folder. `files` are the ones inside it, which are next to each other.
+    fn grow(&self, files: Range<usize>, folder: &Path, depth: usize, current: Option<usize>, seen: &HashSet<u64>, out: &mut Vec<Branch>) {
+        let below = |i: usize, folder: &Path| -> Option<PathBuf> {
+            let rest = self.files[i].path.strip_prefix(folder).ok()?;
+            let first = rest.components().next()?;
+            (rest.components().count() > 1).then(|| folder.join(first))
+        };
+        let mut at = files.start;
+        while at < files.end {
+            let Some(mut path) = below(at, folder) else {
+                out.push(Branch::File { at, depth });
+                at += 1;
+                continue;
+            };
+            let end = (at..files.end).find(|i| !self.files[*i].path.starts_with(&path)).unwrap_or(files.end);
+            while let Some(next) = below(at, &path).filter(|n| (at..end).all(|i| self.files[i].path.starts_with(n))) {
+                path = next;
+            }
+            let inside = &self.files[at..end];
+            let done = inside.iter().filter(|f| seen.contains(&f.id)).count();
+            let here = current.is_some_and(|c| (at..end).contains(&c));
+            let open = !self.closed.contains(&path) && (done < inside.len() || here || self.opened.contains(&path));
+            let on_it = |t: &&Thread| t.open && t.file.as_ref().is_some_and(|f| f.starts_with(&path));
+            out.push(Branch::Folder {
+                name: path.strip_prefix(folder).unwrap_or(&path).to_string_lossy().into_owned(),
+                depth,
+                open,
+                files: inside.len(),
+                seen: done,
+                added: inside.iter().map(|f| f.added).sum(),
+                removed: inside.iter().map(|f| f.removed).sum(),
+                threads: self.threads.iter().filter(on_it).count(),
+                path: path.clone(),
+            });
+            if open {
+                self.grow(at..end, &path, depth + 1, current, seen, out);
+            }
+            at = end;
+        }
+    }
+
+    pub fn set_folder(&mut self, path: PathBuf, open: bool) {
+        let (to, from) = if open { (&mut self.opened, &mut self.closed) } else { (&mut self.closed, &mut self.opened) };
+        from.remove(&path);
+        to.insert(path);
+    }
+
+    /// Opens the folders of the file you've moved to. True if you have moved.
+    pub fn list_file(&mut self, current: Option<usize>) -> bool {
+        let path = current.map(|c| self.files[c].path.clone());
+        if path.is_none() || path == self.listed {
+            return false;
+        }
+        self.closed.retain(|d| !path.as_ref().is_some_and(|p| p.starts_with(d)));
+        self.listed = path;
+        true
+    }
+
+    /// Closes the innermost open folder around the current file, or opens the outermost closed one.
+    pub fn step_folder(&mut self, open: bool, seen: &HashSet<u64>) {
+        let Some(path) = self.file().map(|f| self.files[f].path.clone()) else { return };
+        let around = self.tree(self.file(), seen).into_iter().filter_map(|b| match b {
+            Branch::Folder { path: d, open: o, .. } if path.starts_with(&d) && o != open => Some(d),
+            _ => None,
+        });
+        if let Some(d) = around.last() {
+            self.set_folder(d, open);
+        }
     }
 
     /// The selected rows, or the one under the cursor.
@@ -524,5 +631,39 @@ mod tests {
         use At::*;
         assert_eq!(at, [Head(0), Item(0, 0), Thread(0, 0), Thread(0, 0), Item(0, 1), Thread(0, 1), Thread(0, 2), Space]);
         assert!(r.rows()[6].text[0].1.contains("line 9"));
+    }
+
+    #[test]
+    fn lists_files_as_folders_that_close_once_seen() {
+        let paths = ["docs/work/plan.md", "src/Api/a.cs", "src/Orders/Cards/b.cs", "src/Orders/Cards/c.cs", "src/Orders/d.cs", "README.md"];
+        let file = |(i, p): (usize, &&str)| FileDiff { path: p.into(), what: diff::What::New, added: 1, removed: 0, items: vec![], message: Some("x".into()), id: i as u64 };
+        let (mut r, mut seen) = (Review::new(), HashSet::new());
+        r.set_files(paths.iter().enumerate().map(file).collect(), &seen);
+        let show = |r: &Review, seen: &HashSet<u64>| -> Vec<String> {
+            let row = |b| match b {
+                Branch::Folder { name, depth, open, files, seen, .. } => format!("{}{} {name} {seen}/{files}", " ".repeat(depth), if open { "-" } else { "+" }),
+                Branch::File { at, depth } => format!("{}{}", " ".repeat(depth), paths[at].rsplit('/').next().unwrap()),
+            };
+            r.tree(r.file(), seen).into_iter().map(row).collect()
+        };
+        let all = ["- docs/work 0/1", " plan.md", "- src 0/4", " - Api 0/1", "  a.cs", " - Orders 0/3", "  - Cards 0/2", "   b.cs", "   c.cs", "  d.cs", "README.md"];
+        assert_eq!(show(&r, &seen), all);
+        // Seeing the plan moves you on, and closes its folder.
+        r.list_file(r.file());
+        r.toggle_seen(&mut seen);
+        assert_eq!(show(&r, &seen)[..2], ["+ docs/work 1/1", "- src 0/4"]);
+        // Going back into it opens it while you're there.
+        r.next_file(false);
+        assert_eq!(show(&r, &seen)[..2], ["- docs/work 1/1", " plan.md"]);
+        // Closing one by hand works from inside, a level at a time, until you move to another file in it.
+        r.show_file(2);
+        assert!(r.list_file(r.file()));
+        r.step_folder(false, &seen);
+        assert_eq!(show(&r, &seen)[4..6], [" - Orders 0/3", "  + Cards 0/2"]);
+        r.step_folder(false, &seen);
+        assert_eq!(show(&r, &seen)[4..6], [" + Orders 0/3", "README.md"]);
+        r.next_file(true);
+        assert!(r.list_file(r.file()));
+        assert_eq!(show(&r, &seen)[6], "   b.cs");
     }
 }

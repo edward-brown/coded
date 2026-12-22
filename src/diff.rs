@@ -1,4 +1,5 @@
 //! Compares a worktree with where its branch began, or with its last commit.
+use crate::files::tree_order;
 use crate::repo::{self, git};
 use crate::viewer::{self, Line, TEXT};
 use anyhow::Result;
@@ -192,7 +193,7 @@ pub fn all(dir: &Path, scope: Scope, last: Option<u64>) -> Result<Option<(u64, V
     }
     let mut files = parse(&String::from_utf8_lossy(&raw));
     files.extend(new.into_iter().map(|p| whole_new(dir, p)));
-    files.sort_by(|a, b| a.path.parent().cmp(&b.path.parent()).then(a.path.cmp(&b.path)));
+    files.sort_by(|a, b| tree_order(&a.path, &b.path));
     Ok(Some((seal, files)))
 }
 
@@ -204,7 +205,7 @@ pub fn colour_all(dir: &Path, scope: Scope, files: &mut [FileDiff], before: &[Fi
 /// The changes from one commit to another, in plain text.
 pub fn between(dir: &Path, from: &str, to: &str) -> Result<Vec<FileDiff>> {
     let mut files = parse(&String::from_utf8_lossy(&run_between(dir, &[from, to], 3, None)?));
-    files.sort_by(|a, b| a.path.parent().cmp(&b.path.parent()).then(a.path.cmp(&b.path)));
+    files.sort_by(|a, b| tree_order(&a.path, &b.path));
     Ok(files)
 }
 

@@ -4,6 +4,19 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.9.0 - 2026-12-22
+
+### Changed
+
+- The Changes tab, and a pull request's Changed list, show folders you can open and close. Folders that
+  only hold one other folder share a line.
+- A folder closes with a `✓` once you've seen everything in it, and shows how far you've got until then.
+- Changed files are in the same order everywhere: folders first, then files.
+
+### Fixed
+
+- The list of changes can be scrolled away from the file you're reading.
+
 ## 0.8.0 - 2026-12-22
 
 ### Changed

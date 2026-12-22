@@ -108,8 +108,8 @@ a path is enough. Links in a Markdown preview work too.
 
 ### Reviewing changes
 
-The **Changes** tab on the left lists every changed file, and the main pane shows them all in one
-scroll. It updates as Claude works.
+The **Changes** tab on the left shows the changed files as folders, and the main pane shows them all in
+one scroll. It updates as Claude works.
 
 ![Every changed file in one scroll, one marked as seen and one with a comment](docs/screenshots/review.svg)
 
@@ -124,6 +124,16 @@ scroll. It updates as Claude works.
 | `S` | put all your comments in the chat, ready to send |
 | `o` | open the file at this line |
 | `u` | switch between everything on the branch and what isn't committed |
+
+In the list on the left:
+
+- Click a folder to open or close it. With the keys in the list (Tab gets you there), Left and Right close
+  and open the folders around the file you're on.
+- A folder shows how many of its files you've seen, such as `3/7`. Once you've seen them all it gets a `✓`
+  and closes. Click it to look again.
+- A closed folder shows its total lines added and removed.
+- Going to a file opens the folder it's in.
+- In a pull request, `1 open` or `┃1` beside a file means it has one open discussion.
 
 A seen file stays folded until its changes are different. Comments stay beside the code until you press
 `S`, but they're lost if you quit first.

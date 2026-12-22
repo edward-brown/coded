@@ -70,6 +70,7 @@ fn demo(name: &str) -> Demo {
     let gift = root.join(".claude/worktrees/214-gift-cards");
     write(&gift, "src/Orders/CheckoutService.cs", CODE_AFTER);
     write(&gift, "src/Orders/GiftCard.cs", "namespace Paperback.Orders;\n\npublic sealed record GiftCard(string Code, decimal Balance);\n");
+    write(&gift, "src/Refunds/RefundService.cs", "namespace Paperback.Refunds;\n\npublic sealed class RefundService(IGiftCards giftCards);\n");
     write(&gift, "docs/work/214-gift-cards/plan.md", PLAN);
 
     let worktrees = repo::worktrees(&root).unwrap();
