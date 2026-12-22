@@ -510,21 +510,24 @@
 <rect x="12.0" y="624.0" width="327.6" height="18.0" fill="#1a1d23"/>
 <path d="M343.8 624.0V642.0" stroke="#343944" stroke-width="1"/>
 <rect x="12.0" y="642.0" width="1108.8" height="18.0" fill="#252932"/>
-<text x="20.4" y="655.5" fill="#ffffff" font-weight="bold" textLength="42.0">Enter</text>
-<text x="70.8" y="655.5" fill="#b9bec9" textLength="33.6">open</text>
-<text x="112.8" y="655.5" fill="#b9bec9" textLength="25.2">the</text>
-<text x="146.4" y="655.5" fill="#b9bec9" textLength="58.8">session</text>
-<text x="222.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">p</text>
-<text x="238.8" y="655.5" fill="#b9bec9" textLength="33.6">plan</text>
-<text x="289.2" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
-<text x="306.0" y="655.5" fill="#b9bec9" textLength="58.8">changes</text>
-<text x="381.6" y="655.5" fill="#ffffff" font-weight="bold" textLength="16.8">Up</text>
-<text x="406.8" y="655.5" fill="#ffffff" font-weight="bold" textLength="33.6">Down</text>
-<text x="448.8" y="655.5" fill="#b9bec9" textLength="42.0">phase</text>
-<text x="507.6" y="655.5" fill="#ffffff" font-weight="bold" textLength="25.2">Esc</text>
-<text x="541.2" y="655.5" fill="#b9bec9" textLength="33.6">back</text>
-<text x="583.2" y="655.5" fill="#b9bec9" textLength="16.8">to</text>
-<text x="608.4" y="655.5" fill="#b9bec9" textLength="33.6">chat</text>
+<text x="20.4" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">N</text>
+<text x="37.2" y="655.5" fill="#b9bec9" textLength="33.6">next</text>
+<text x="79.2" y="655.5" fill="#b9bec9" textLength="33.6">step</text>
+<text x="129.6" y="655.5" fill="#ffffff" font-weight="bold" textLength="42.0">Enter</text>
+<text x="180.0" y="655.5" fill="#b9bec9" textLength="33.6">open</text>
+<text x="222.0" y="655.5" fill="#b9bec9" textLength="25.2">the</text>
+<text x="255.6" y="655.5" fill="#b9bec9" textLength="58.8">session</text>
+<text x="331.2" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">p</text>
+<text x="348.0" y="655.5" fill="#b9bec9" textLength="33.6">plan</text>
+<text x="398.4" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
+<text x="415.2" y="655.5" fill="#b9bec9" textLength="58.8">changes</text>
+<text x="490.8" y="655.5" fill="#ffffff" font-weight="bold" textLength="16.8">Up</text>
+<text x="516.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="33.6">Down</text>
+<text x="558.0" y="655.5" fill="#b9bec9" textLength="42.0">phase</text>
+<text x="616.8" y="655.5" fill="#ffffff" font-weight="bold" textLength="25.2">Esc</text>
+<text x="650.4" y="655.5" fill="#b9bec9" textLength="33.6">back</text>
+<text x="692.4" y="655.5" fill="#b9bec9" textLength="16.8">to</text>
+<text x="717.6" y="655.5" fill="#b9bec9" textLength="33.6">chat</text>
 <text x="1020.0" y="655.5" fill="#a3a9b5" textLength="50.4">Ctrl-G</text>
 <text x="1078.8" y="655.5" fill="#a3a9b5" textLength="33.6">more</text>
 </svg>

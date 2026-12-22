@@ -50,8 +50,27 @@ impl App {
             None => p.phases.len().saturating_sub(1),
         });
         self.ticket = Some(Ticket { id, at, scroll: 0, follow: true });
+        self.fetch_prs_for_ticket();
+    }
+
+    pub(super) fn fetch_prs_for_ticket(&mut self) {
         if self.prs.remote.is_some() && self.prs.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
             self.refresh_prs();
+        }
+    }
+
+    /// Opens the plan at the phase under the cursor.
+    pub(super) fn open_plan(&mut self) {
+        let Some(t) = &self.ticket else { return };
+        let Some(w) = self.work.get(&t.id) else { return };
+        let line = w.plan.as_ref().and_then(|p| p.phases.get(t.at)).map(|p| p.line);
+        let file = w.folder.join(if w.plan.is_some() { "plan.md" } else { "research.md" });
+        if !file.is_file() {
+            return self.say("The plan is only on the main branch, so there's no file to open here.");
+        }
+        self.visit(file, line);
+        if let Some(f) = &mut self.file {
+            f.marked = None;
         }
     }
 
@@ -90,18 +109,8 @@ impl App {
                 self.show_chat();
                 self.open_session();
             }
-            KeyCode::Char('p') => {
-                let line = plan.and_then(|p| p.phases.get(t.at)).map(|p| p.line);
-                let Some(w) = self.work.get(&t.id) else { return };
-                let file = w.folder.join(if w.plan.is_some() { "plan.md" } else { "research.md" });
-                if !file.is_file() {
-                    return self.say("The plan is only on the main branch, so there's no file to open here.");
-                }
-                self.visit(file, line);
-                if let Some(f) = &mut self.file {
-                    f.marked = None;
-                }
-            }
+            KeyCode::Char('p') => self.open_plan(),
+            KeyCode::Char('N') => self.show_next(),
             KeyCode::Char('/') => self.command(k),
             KeyCode::Char('d') => self.show_changes_tab(),
             KeyCode::Tab => self.focus = Focus::Files,

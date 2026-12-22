@@ -4,6 +4,14 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.14.0 - 2026-12-22
+
+### Added
+
+- The next step for a ticket, on `N` in its page or Ctrl-G `N`. It plans, builds, starts the next phase, opens
+  the pull request or tidies up, depending on how far the ticket has got. You see what it will do before it
+  does it, and can change it first.
+
 ## 0.13.0 - 2026-12-22
 
 ### Added

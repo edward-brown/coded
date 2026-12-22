@@ -1,5 +1,6 @@
 //! State, and what each key, click and background update does to it.
 mod any;
+mod next;
 mod outbox;
 mod pipes;
 mod prs;
@@ -36,6 +37,7 @@ pub use pipes::{Approve, LogRow, PipeNews, PipeTab, Pipes};
 #[cfg(test)]
 pub use pipes::Overview;
 pub use prs::{News, PrTab, Prs, REVIEW_SKILL};
+pub use next::{Act, Next};
 use outbox::Outgoing;
 pub use ticket::Ticket;
 use prs::Then;
@@ -118,6 +120,8 @@ pub enum Dialog {
     /// Find in the open file.
     Find(String),
     Tidy(Tidy),
+    /// What comes next for a ticket.
+    Next(Next),
     /// Which of `Vote::ALL`, and how far you've got.
     Approve(Approve),
     Vote { at: usize, confirming: bool, sending: bool },
@@ -1149,7 +1153,8 @@ impl App {
         }
     }
 
-    fn new_session(&mut self, n: NewSession) {
+    /// Runs the command, or else the skill that was picked.
+    fn start_session(&mut self, n: NewSession, command: Option<String>) {
         let id = uuid();
         let title = n.title();
         let mut args = vec!["--session-id".to_string(), id.clone()];
@@ -1169,7 +1174,9 @@ impl App {
             }
             Place::Main => {}
         }
-        if let Some(k) = n.kind {
+        if let Some(command) = command {
+            args.extend(["--".into(), command]);
+        } else if let Some(k) = n.kind {
             // After "--", so it can't be read as an option's value.
             args.extend(["--".into(), format!("/{} {}", k.skill(), n.ticket).trim_end().into()]);
         }
@@ -1350,6 +1357,7 @@ impl App {
                 self.any_typed();
             }
             Some(Dialog::Comment(w)) => w.insert(text),
+            Some(Dialog::Next(n)) if n.editing => n.command.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c })),
             Some(Dialog::Find(t)) => t.extend(text.chars().filter(|c| !c.is_control())),
             Some(Dialog::Approve(a)) if a.typing => a.comment.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             Some(Dialog::New(n)) if n.field == Field::Description => n.description.extend(text.chars().filter(|c| !c.is_control())),
@@ -1412,6 +1420,7 @@ impl App {
             KeyCode::Char(' ') => self.open_any(),
             KeyCode::Char('c') => self.show_chat(),
             KeyCode::Char('i') => self.show_this_ticket(),
+            KeyCode::Char('N') => self.show_next(),
             KeyCode::Char('d') => self.show_changes_tab(),
             KeyCode::Char('l') if self.pipes.on => self.leave_pipes(),
             KeyCode::Char('l') => self.show_pipes(),
@@ -1824,6 +1833,9 @@ impl App {
         if !ctrl && self.approve_key(k) {
             return;
         }
+        if matches!(self.dialog, Some(Dialog::Next(_))) {
+            return self.next_key(k);
+        }
         if k.code == KeyCode::Esc || (ctrl && k.code == KeyCode::Char('c')) {
             self.dialog = None;
             return;
@@ -1837,7 +1849,7 @@ impl App {
             Some(Dialog::New(n)) => match k.code {
                 KeyCode::Enter => {
                     if let Some(Dialog::New(n)) = self.dialog.take() {
-                        self.new_session(n);
+                        self.start_session(n, None);
                     }
                 }
                 KeyCode::Tab | KeyCode::Down => n.field = n.field.step(1),
@@ -1886,6 +1898,7 @@ impl App {
                 _ => {}
             },
             Some(Dialog::Help) => self.dialog = None,
+            Some(Dialog::Next(_)) => {}
             Some(Dialog::Vote { .. }) => self.vote_key(k),
             Some(Dialog::Approve(_)) => {}
             Some(Dialog::Tidy(t)) => {

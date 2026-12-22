@@ -890,6 +890,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("n", "new session"),
         ("c", "chat"),
         ("i", "ticket"),
+        ("N", "next step"),
         ("e", "files"),
         ("d", "changes"),
         ("o", "overview"),
@@ -968,7 +969,7 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         }
         keys
     } else if app.on_ticket() {
-        [("Enter", "open the session"), ("p", "plan"), ("d", "changes"), ("Up Down", "phase"), ("Esc", "back to chat")].map(|(k, w)| (k, w.to_string())).to_vec()
+        [("N", "next step"), ("Enter", "open the session"), ("p", "plan"), ("d", "changes"), ("Up Down", "phase"), ("Esc", "back to chat")].map(|(k, w)| (k, w.to_string())).to_vec()
     } else if app.prs.on && !app.reviewing {
         let mut keys: Vec<(&str, String)> = Vec::new();
         if let Some(p) = app.prs.current() {
@@ -1176,6 +1177,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             }
         }
         Dialog::Comment(w) => comment::draw(app, w, buf),
+        Dialog::Next(n) => ticket::draw_next(app, n, buf, all),
         Dialog::Find(text) => {
             let line = Rect { y: all.bottom() - 1, height: 1, ..all };
             Clear.render(line, buf);

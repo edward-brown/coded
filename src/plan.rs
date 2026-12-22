@@ -42,6 +42,8 @@ pub struct Work {
     pub folder: PathBuf,
     pub research: bool,
     pub plan: Option<Plan>,
+    /// The main branch has a plan for it, finished or not.
+    pub on_main: bool,
     /// The finished plan is on the main branch.
     pub merged: bool,
 }
@@ -234,9 +236,10 @@ impl Tracker {
             let there = self.main_plan(&root.path, &s.ticket);
             let Some(folder) = place.or_else(|| there.as_ref().map(|(name, _)| root.path.join(FOLDER).join(name))) else { continue };
             let here = self.read(&folder.join("plan.md"));
+            let on_main = there.as_ref().is_some_and(|(_, p)| *p != Plan::default());
             // A worktree left behind by an earlier phase is out of date, but one with more phases is new work.
             let merged = there.filter(|(_, p)| p.finished() && here.as_ref().is_none_or(|h| h.phases.len() <= p.phases.len())).map(|(_, p)| p);
-            let work = Work { research: folder.join("research.md").is_file(), folder, merged: merged.is_some(), plan: merged.or(here) };
+            let work = Work { research: folder.join("research.md").is_file(), folder, on_main, merged: merged.is_some(), plan: merged.or(here) };
             if work.research || work.plan.is_some() {
                 found.insert(s.ticket.clone(), work);
             }
@@ -372,7 +375,7 @@ mod tests {
 
     #[test]
     fn knows_the_stage() {
-        let work = |text: &str| Work { folder: "a".into(), research: true, plan: Some(Plan::read(text)), merged: false };
+        let work = |text: &str| Work { folder: "a".into(), research: true, plan: Some(Plan::read(text)), on_main: false, merged: false };
         assert_eq!(work(TEXT).stage(None), Stage::Building(1, 2));
         assert_eq!(work(&TEXT.replace("[x]", "[ ]")).stage(None), Stage::Ready);
         assert_eq!(work(&TEXT.replace("[ ]", "[x]")).stage(None), Stage::Built);

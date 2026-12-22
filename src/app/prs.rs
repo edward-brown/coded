@@ -237,6 +237,7 @@ impl App {
                 self.prs.list_problem = None;
                 let was = self.prs.current().map(|p| (p.id, p.source_commit.clone()));
                 self.prs.list = Some(list);
+                self.renew_next();
                 if !self.prs.on {
                     return;
                 }

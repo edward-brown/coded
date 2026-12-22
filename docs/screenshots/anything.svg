@@ -615,15 +615,15 @@
 <text x="507.6" y="655.5" fill="#b9bec9" textLength="33.6">chat</text>
 <text x="558.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">i</text>
 <text x="574.8" y="655.5" fill="#b9bec9" textLength="50.4">ticket</text>
-<text x="642.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">e</text>
-<text x="658.8" y="655.5" fill="#b9bec9" textLength="42.0">files</text>
-<text x="717.6" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
-<text x="734.4" y="655.5" fill="#b9bec9" textLength="58.8">changes</text>
-<text x="810.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">r</text>
-<text x="826.8" y="655.5" fill="#b9bec9" textLength="33.6">pull</text>
-<text x="868.8" y="655.5" fill="#b9bec9" textLength="67.2">requests</text>
-<text x="952.8" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">?</text>
-<text x="969.6" y="655.5" fill="#b9bec9" textLength="25.2">all</text>
-<text x="1003.2" y="655.5" fill="#b9bec9" textLength="33.6">keys</text>
+<text x="642.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">N</text>
+<text x="658.8" y="655.5" fill="#b9bec9" textLength="33.6">next</text>
+<text x="700.8" y="655.5" fill="#b9bec9" textLength="33.6">step</text>
+<text x="751.2" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">e</text>
+<text x="768.0" y="655.5" fill="#b9bec9" textLength="42.0">files</text>
+<text x="826.8" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
+<text x="843.6" y="655.5" fill="#b9bec9" textLength="58.8">changes</text>
+<text x="919.2" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">?</text>
+<text x="936.0" y="655.5" fill="#b9bec9" textLength="25.2">all</text>
+<text x="969.6" y="655.5" fill="#b9bec9" textLength="33.6">keys</text>
 <rect x="180.0" y="84.0" width="8.4" height="18.0" fill="#d8dbe2"/>
 </svg>

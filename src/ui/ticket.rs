@@ -1,6 +1,6 @@
 //! A ticket's page, and how far it has got in the session list.
 use super::*;
-use crate::app::Ticket;
+use crate::app::{Act, Next, Ticket};
 use crate::plan::{Phase, Stage};
 
 type Spans = Vec<(Style, String)>;
@@ -191,4 +191,103 @@ pub fn draw(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     if let Some(t) = &mut app.ticket {
         (t.scroll, t.follow) = (scroll, false);
     }
+}
+
+/// What comes next, for you to agree to.
+pub fn draw_next(app: &App, n: &Next, buf: &mut Buffer, all: Rect) -> Option<Position> {
+    const X: u16 = 9;
+    let bold = fg(WHITE).add_modifier(Modifier::BOLD);
+    let session = |id: &str| app.sessions.iter().find(|s| s.id == id);
+    let named = |id: &str| session(id).map_or(String::new(), |s| s.title.clone());
+    let place = |p: &Place| match p {
+        Place::Existing(p) => app.short(p),
+        Place::NewWorktree => "a new worktree, from the main branch".into(),
+        Place::Main => "the main folder".into(),
+    };
+    let mut rows: Vec<(&str, String, Style)> = Vec::new();
+    let go = match &n.act {
+        Act::Start(kind) => {
+            rows.push(("Runs", n.command.clone(), fg(kind.map_or(TEXT, kind_colour))));
+            rows.push(("In", if n.other.is_some() { "a new session, which starts from the plan and nothing else" } else { "a new session" }.into(), fg(TEXT)));
+            rows.push(("Where", place(&n.places[n.place]), fg(TEXT)));
+            "start"
+        }
+        Act::Tell(id) => {
+            rows.push(("Sends", n.command.clone(), fg(WHITE)));
+            rows.push(("To", named(id), fg(TEXT)));
+            "send"
+        }
+        Act::Open(id) => {
+            rows.push(("In", named(id), fg(TEXT)));
+            "go to it"
+        }
+        Act::ReadPlan => {
+            rows.push(("Read", "the plan".into(), fg(TEXT)));
+            "open it"
+        }
+        Act::Pr(_) => {
+            rows.push(("See", app.ticket_pr(&n.ticket).map_or(String::new(), |p| p.title.clone()), fg(TEXT)));
+            "open it"
+        }
+        Act::Tidy => {
+            rows.push(("Now", "tidy up its worktree".into(), fg(TEXT)));
+            "tidy worktrees"
+        }
+    };
+    let w = 84.min(all.width - 4) - 4;
+    let command = crate::review::words(&n.command, (w - X - 1) as usize);
+    let extra = if rows[0].0 == "Runs" || rows[0].0 == "Sends" { command.len().max(1) as u16 - 1 } else { 0 };
+    let notes: Vec<(bool, String)> = n.notes.iter().flat_map(|(bad, t)| crate::review::words(t, w as usize).into_iter().map(|l| (*bad, l))).collect();
+    let gap = if notes.is_empty() { 0 } else { notes.len() as u16 + 1 };
+    let a = popup(buf, all, w + 4, 6 + rows.len() as u16 + extra + gap);
+    put(buf, a, 0, 0, &fit(&format!("Next: {}", n.title), a.width), bold);
+    let mut cursor = None;
+    let mut y = 2;
+    for (i, (label, text, style)) in rows.iter().enumerate() {
+        put(buf, a, 0, y, label, fg(DIM));
+        if i == 0 && (*label == "Runs" || *label == "Sends") {
+            let last = command.len().max(1) as u16 - 1;
+            let mut x = X;
+            for (j, l) in command.iter().enumerate() {
+                x = put(buf, a, X, y + j as u16, l, *style);
+            }
+            // Wrapping drops a space at the end.
+            let space = if n.command.ends_with(' ') { 1 } else { 0 };
+            cursor = n.editing.then(|| Position::new(a.x + (x + space).min(a.width - 1), a.y + y + last));
+            y += last;
+        } else {
+            put(buf, a, X, y, &fit(text, a.width - X), *style);
+        }
+        y += 1;
+    }
+    if gap > 0 {
+        y += 1;
+    }
+    for (bad, l) in &notes {
+        put(buf, a, 0, y, l, fg(if *bad { AMBER } else { DIM }));
+        y += 1;
+    }
+    let mut keys = vec![("Enter", go)];
+    if n.editing {
+        keys = vec![("Enter", "finish editing")];
+    } else {
+        if !n.command.is_empty() {
+            keys.push(("e", "edit"));
+        }
+        match (&n.act, &n.other) {
+            (Act::Tell(_), Some(_)) => keys.push(("f", "in a new session")),
+            (Act::Start(_), Some(_)) => keys.push(("f", "in the same session")),
+            _ => {}
+        }
+        if matches!(n.act, Act::Start(_)) {
+            keys.push(("w", "somewhere else"));
+        }
+        keys.push(("Esc", "cancel"));
+    }
+    let mut x = 0;
+    for (k, what) in keys {
+        x = put(buf, a, x, y + 1, k, bold) + 1;
+        x = put(buf, a, x, y + 1, what, fg(DIM)) + 3;
+    }
+    cursor
 }

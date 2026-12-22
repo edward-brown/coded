@@ -113,7 +113,7 @@ fn check(name: &str, app: &mut App) {
     for _ in 0..2 {
         terminal.draw(|f| ui::draw(app, f, true)).unwrap();
     }
-    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_) | Dialog::Next(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
     let path = Path::new(OUT).join(format!("{name}.svg"));
     if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
@@ -524,6 +524,64 @@ fn screenshots_ticket() {
     let mut d = demo("ticket");
     d.app.command(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
     check("ticket", &mut d.app);
+}
+
+#[test]
+fn screenshots_next() {
+    let mut d = demo("next");
+    // Running, but not in another terminal.
+    d.app.live.get_mut("a").unwrap().background = true;
+    d.app.command(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    press(&mut d.app, &[KeyCode::Char('N')]);
+    check("next", &mut d.app);
+}
+
+#[test]
+fn knows_what_comes_next() {
+    use crate::app::{Act, Place};
+    use crate::plan::Plan;
+    let mut d = demo("next-step");
+    let app = &mut d.app;
+    app.live.get_mut("a").unwrap().background = true;
+    let plan = |text: &str| Some(Plan::read(text));
+    // Claude finished phase 2, so the same session carries on.
+    let n = app.next_step("214");
+    assert_eq!((n.act, n.command.as_str()), (Act::Tell("a".into()), "Phase 2 looks good. Start phase 3"));
+    assert!(n.notes[0].1.contains("Phase 2 has 1 check with no result noted"));
+    // Part way through, or busy.
+    app.work.get_mut("214").unwrap().plan = plan(&PLAN.replacen("[ ]", "[x]", 1));
+    assert_eq!(app.next_step("214").command, "Carry on with phase 3");
+    app.live.get_mut("a").unwrap().status = Status::Working;
+    assert_eq!(app.next_step("214").act, Act::Open("a".into()));
+    app.live.get_mut("a").unwrap().status = Status::Ready;
+    // Everything built, then with a pull request, then merged.
+    app.work.get_mut("214").unwrap().plan = plan(&PLAN.replace("[ ]", "[x]"));
+    assert_eq!(app.next_step("214").command, "/cs-pr");
+    app.work.get_mut("214").unwrap().merged = true;
+    assert_eq!(app.next_step("214").act, Act::Tidy);
+    app.work.get_mut("214").unwrap().merged = false;
+    // Not signed off.
+    let draft = PLAN.replace("[x]", "[ ]").replace("**Approved**", "**Draft**");
+    app.work.get_mut("214").unwrap().plan = plan(&draft);
+    assert_eq!(app.next_step("214").act, Act::ReadPlan);
+    // Signed off, with no session to build it, so a new one goes where the plan is.
+    app.work.get_mut("214").unwrap().plan = plan(&PLAN.replace("[x]", "[ ]"));
+    app.sessions.retain(|s| s.id != "a");
+    let n = app.next_step("214");
+    assert_eq!((&n.act, n.command.as_str()), (&Act::Start(Some(Kind::Implement)), "/cs-implement 214"));
+    assert!(matches!(&n.places[0], Place::Existing(p) if p.ends_with("214-gift-cards")) && n.notes.is_empty());
+    app.dialog = Some(Dialog::Next(n));
+    // A new worktree wouldn't have the plan.
+    press(app, &[KeyCode::Char('w')]);
+    assert!(matches!(&app.dialog, Some(Dialog::Next(n)) if n.notes.len() == 1));
+    // Letters are only the command while editing it.
+    press(app, &[KeyCode::Char('e'), KeyCode::Char(' '), KeyCode::Char('w'), KeyCode::Enter]);
+    assert!(matches!(&app.dialog, Some(Dialog::Next(n)) if n.command == "/cs-implement 214 w" && n.place == 1 && !n.editing));
+    press(app, &[KeyCode::Esc]);
+    assert!(app.dialog.is_none());
+    // Research that's going on doesn't stop you planning.
+    let n = app.next_step("231");
+    assert_eq!(n.command, "/cs-plan 231");
 }
 
 #[test]

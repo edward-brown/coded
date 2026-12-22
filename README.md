@@ -35,6 +35,7 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | `n` | new session |
 | `c` | back to the chat |
 | `i` | how far this session's ticket has got |
+| `N` | this ticket's next step |
 | `e` | the Files tab (arrows, Enter) |
 | `d` | the Changes tab |
 | `r` | pull requests, and back to sessions |
@@ -119,6 +120,28 @@ ticked, then the one in the ticket's own worktree. It needs a **Status** row
 or line that starts with "Approved", and headings such as `### Phase 2: Name` with ticked tasks (`- [x]`)
 under them. A phase is finished when all its tasks are ticked. Under **Checks**, `✅` or `❌` after a check says
 how it went.
+
+### The next step
+
+Press `N` on a ticket's page, or Ctrl-G `N` anywhere, and coded works out what comes next. Nothing happens
+until you press Enter.
+
+![The next step, with the message it would send to the session that's building the ticket](docs/screenshots/next.svg)
+
+| Where it's up to | The next step |
+| --- | --- |
+| nothing yet, or researched | run `/cs-plan` |
+| needs sign-off | read the plan |
+| ready to build | run `/cs-implement` in a new session, which starts from the plan and nothing else |
+| part way through | tell the session that's building it to start the next phase |
+| built | run `/cs-pr` |
+| PR open | go to the pull request |
+| merged | tidy up the worktree |
+
+- `e` changes the command or message first.
+- `f` switches between the session that's there and a new one, and `w` changes where a new one goes.
+- If the session is busy or asking you something, Enter takes you to it instead.
+- It points out checks in the last phase that failed or have no result.
 
 ### Starting a session
 
@@ -406,6 +429,7 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/app/prs.rs`, `src/ui/prs.rs` | keys and drawing for pull requests |
 | `src/app/any.rs`, `src/ui/any.rs` | the anything menu |
 | `src/comment.rs`, `src/ui/comment.rs` | writing a comment beside its lines |
+| `src/app/next.rs` | what comes next for a ticket |
 | `src/app/outbox.rs` | sending comments once Claude can take them |
 | `src/pipes.rs` | pipelines, runs and approvals from Azure DevOps |
 | `src/app/pipes.rs`, `src/ui/pipes.rs` | keys and drawing for pipelines |

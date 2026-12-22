@@ -639,16 +639,16 @@
 <text x="507.6" y="655.5" fill="#b9bec9" textLength="33.6">chat</text>
 <text x="558.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">i</text>
 <text x="574.8" y="655.5" fill="#b9bec9" textLength="50.4">ticket</text>
-<text x="642.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">e</text>
-<text x="658.8" y="655.5" fill="#b9bec9" textLength="42.0">files</text>
-<text x="717.6" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
-<text x="734.4" y="655.5" fill="#b9bec9" textLength="58.8">changes</text>
-<text x="810.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">/</text>
-<text x="826.8" y="655.5" fill="#b9bec9" textLength="33.6">find</text>
-<text x="868.8" y="655.5" fill="#b9bec9" textLength="33.6">file</text>
-<text x="919.2" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">f</text>
+<text x="642.0" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">N</text>
+<text x="658.8" y="655.5" fill="#b9bec9" textLength="33.6">next</text>
+<text x="700.8" y="655.5" fill="#b9bec9" textLength="33.6">step</text>
+<text x="751.2" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">e</text>
+<text x="768.0" y="655.5" fill="#b9bec9" textLength="42.0">files</text>
+<text x="826.8" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
+<text x="843.6" y="655.5" fill="#b9bec9" textLength="58.8">changes</text>
+<text x="919.2" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">/</text>
 <text x="936.0" y="655.5" fill="#b9bec9" textLength="33.6">find</text>
-<text x="978.0" y="655.5" fill="#b9bec9" textLength="33.6">text</text>
+<text x="978.0" y="655.5" fill="#b9bec9" textLength="33.6">file</text>
 <text x="1028.4" y="655.5" fill="#ffffff" font-weight="bold" textLength="8.4">?</text>
 <text x="1045.2" y="655.5" fill="#b9bec9" textLength="25.2">all</text>
 <text x="1078.8" y="655.5" fill="#b9bec9" textLength="33.6">keys</text>

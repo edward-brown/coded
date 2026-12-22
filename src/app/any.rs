@@ -304,6 +304,7 @@ impl App {
         let mut all = vec![
             ("New session".to_string(), "start claude ticket worktree", Go::Command('n')),
             ("How far this ticket has got".into(), "ticket plan phases progress status", Go::Command('i')),
+            ("This ticket's next step".into(), "plan build implement phase pull request", Go::Command('N')),
             ("Find text in files".into(), "search grep", Go::Command('f')),
             ("Show files from another worktree".into(), "switch branch", Go::Command('w')),
             ("Tidy worktrees".into(), "remove clean delete", Go::Command('t')),

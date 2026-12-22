@@ -6,7 +6,9 @@ use crate::term::Prompt;
 pub(super) struct Outgoing {
     id: String,
     text: String,
-    /// Where these came from if they get sent for you. Otherwise the text is left in the prompt.
+    /// Otherwise it's left in the prompt for you to send.
+    send: bool,
+    /// Where these came from, to put them back if they can't be sent.
     comments: Option<(PathBuf, Vec<Note>)>,
     pasted: Option<Instant>,
 }
@@ -28,7 +30,7 @@ impl Outgoing {
     fn next(&self, asking: bool, prompt: &Prompt) -> Next {
         match (self.pasted, prompt) {
             (None, _) if asking => Next::Wait,
-            (None, _) if self.comments.is_none() => Next::Paste,
+            (None, _) if !self.send => Next::Paste,
             (None, Prompt::Empty) => Next::Paste,
             (None, _) => Next::Wait,
             (Some(_), Prompt::Holds(t)) if shows(t, &self.text) => Next::Send,
@@ -53,7 +55,14 @@ fn shows(prompt: &str, text: &str) -> bool {
 impl App {
     /// Leaves text in a session's prompt once it can take it. You press Enter to send.
     pub(super) fn leave_in_prompt(&mut self, id: String, text: String) {
-        self.outbox.push(Outgoing { id, text, comments: None, pasted: None });
+        self.outbox.push(Outgoing { id, text, send: false, comments: None, pasted: None });
+        self.send_waiting();
+    }
+
+    /// Sends a message to a session that's open or opening.
+    pub(super) fn send_message(&mut self, id: String, text: String) {
+        self.outbox.push(Outgoing { id, text, send: true, comments: None, pasted: None });
+        self.say("Sending it to Claude");
         self.send_waiting();
     }
 
@@ -71,7 +80,7 @@ impl App {
             self.open_session();
         }
         let many = notes.len() > 1;
-        self.outbox.push(Outgoing { id: id.clone(), text, comments: Some((worktree, notes)), pasted: None });
+        self.outbox.push(Outgoing { id: id.clone(), text, send: true, comments: Some((worktree, notes)), pasted: None });
         self.say(match (self.status(&id), self.terms.get(&id).map(|t| t.prompt())) {
             (Status::Asking, _) => "Claude is asking you something. This goes once you've answered.",
             (_, Some(Prompt::Holds(_))) if self.outbox.iter().filter(|o| o.id == id).count() == 1 => {
@@ -124,7 +133,7 @@ impl App {
                 Next::Wait => {}
                 Next::Paste => {
                     t.paste(&o.text);
-                    if o.comments.is_none() {
+                    if !o.send {
                         continue;
                     }
                     o.pasted = Some(Instant::now());
@@ -132,12 +141,15 @@ impl App {
                 Next::Retry => o.pasted = None,
                 Next::Send => {
                     t.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-                    let one = o.comments.is_some_and(|c| c.1.len() == 1);
-                    self.say(if one { "Sent your comment to Claude" } else { "Sent your comments to Claude" });
+                    self.say(match o.comments.map(|c| c.1.len()) {
+                        None => "Sent it to Claude",
+                        Some(1) => "Sent your comment to Claude",
+                        Some(_) => "Sent your comments to Claude",
+                    });
                     continue;
                 }
                 Next::Leave => {
-                    self.say("Your comment is in the chat with something else you typed, so it hasn't been sent.");
+                    self.say("Your message is in the chat with something else you typed, so it hasn't been sent.");
                     continue;
                 }
             }
@@ -153,7 +165,7 @@ mod tests {
     #[test]
     fn only_sends_what_it_can_see_in_the_prompt() {
         let text = "src/a.cs line 1 (\"x\"): why?";
-        let note = |pasted| Outgoing { id: "a".into(), text: text.into(), comments: Some((PathBuf::new(), vec![])), pasted };
+        let note = |pasted| Outgoing { id: "a".into(), text: text.into(), send: true, comments: Some((PathBuf::new(), vec![])), pasted };
         let holds = |t: &str| Prompt::Holds(t.into());
         let new = note(None);
         assert!(matches!(new.next(false, &Prompt::Empty), Next::Paste));
