@@ -13,6 +13,36 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const SCROLLBACK: usize = 5000;
 
+/// What's in Claude's prompt.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Prompt {
+    /// Not on screen. Claude is starting, or asking something.
+    Missing,
+    Empty,
+    Holds(String),
+}
+
+/// Finds the prompt between its two rules. Hints in it are faint, with the cursor on their first letter.
+fn prompt_in(s: &vt100::Screen) -> Prompt {
+    let (rows, cols) = s.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let text = |r: u16, c: u16| s.cell(r, c).map_or("", |c| c.contents());
+    let rule = |r: u16| text(r, 0) == "─" && text(r, 1) == "─";
+    let Some(top) = (1..rows).rev().find(|r| matches!(text(*r, 0), "❯" | ">") && rule(r - 1)) else { return Prompt::Missing };
+    let Some(end) = (top + 1..rows).find(|r| rule(*r)) else { return Prompt::Missing };
+    let (mut all, mut typed) = (String::new(), false);
+    for r in top..end {
+        for c in 1..cols {
+            let Some(cell) = s.cell(r, c).filter(|c| !c.is_wide_continuation()) else { continue };
+            let t = if cell.has_contents() { cell.contents() } else { " " };
+            typed |= !t.trim().is_empty() && !cell.dim() && !cell.inverse();
+            all.push_str(t);
+        }
+        all.push('\n');
+    }
+    if typed { Prompt::Holds(all) } else { Prompt::Empty }
+}
+
 /// Answers the few questions programs ask a terminal at startup.
 #[derive(Default)]
 struct Replies(Vec<u8>);
@@ -141,6 +171,16 @@ impl Term {
         } else {
             self.send(text.as_bytes());
         }
+    }
+
+    pub fn prompt(&self) -> Prompt {
+        let mut p = lock(&self.parser);
+        // You may have scrolled back.
+        let back = p.screen().scrollback();
+        p.screen_mut().set_scrollback(0);
+        let found = prompt_in(p.screen());
+        p.screen_mut().set_scrollback(back);
+        found
     }
 
     /// Passes the mouse on if the program asked for it, otherwise scrolls back through its output.
@@ -308,6 +348,22 @@ mod tests {
 
     fn enc(code: KeyCode, m: KeyModifiers) -> Vec<u8> {
         encode_key(KeyEvent::new(code, m), false)
+    }
+
+    #[test]
+    fn reads_claudes_prompt() {
+        let read = |middle: &str| {
+            let mut p = new_parser(8, 40);
+            let rule = "─".repeat(40);
+            p.process(format!("❯ an old message\r\n\r\n{rule}\r\n{middle}\r\n{rule}\r\n  auto mode on").as_bytes());
+            prompt_in(p.screen())
+        };
+        assert_eq!(read("❯\u{a0}\x1b[7m \x1b[0m"), Prompt::Empty);
+        assert_eq!(read("❯\u{a0}\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m"), Prompt::Empty);
+        assert!(matches!(read("❯\u{a0}one\r\n  two\x1b[7m \x1b[0m"), Prompt::Holds(t) if t.contains("one") && t.contains("two")));
+        // A question has no rule right above its answers.
+        assert_eq!(read(" Do you want to create a.txt?\r\n ❯ 1. Yes\r\n   2. No"), Prompt::Missing);
+        assert_eq!(read("Do you want to?\r\n❯ 1. Yes"), Prompt::Missing);
     }
 
     #[test]

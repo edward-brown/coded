@@ -4,6 +4,31 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.12.0 - 2026-12-22
+
+### Added
+
+- Enter on a comment you've kept opens it again, to change or send.
+- Comments can have several lines. Ctrl-J starts a new one, and the arrow keys move around the text.
+- Tab in the comment box keeps a comment beside the code for later. `S` sends all the ones you've kept, from
+  an open file too.
+- The bottom bar says when comments are waiting for Claude, and quitting warns you about any you haven't sent.
+
+### Changed
+
+- You write comments in a box under the lines they're about, instead of one over the middle of the screen.
+- Long comments wrap beside the code instead of being cut short.
+- Enter in the comment box sends the comment to Claude straight away and leaves you where you were. It waits
+  if Claude is asking you something, or if you have a half-written message in the chat.
+- `S` in the changes sends your comments, instead of only putting them in the chat.
+
+### Fixed
+
+- Pressing Enter on a file's heading in the changes didn't open the comment box, so what you typed next ran
+  as keys. It now goes to the nearest line.
+- A comment stays with the lines you picked if Claude changes the file while you're writing it.
+- Comments are kept in the changes if Claude couldn't start, instead of being lost.
+
 ## 0.11.0 - 2026-12-22
 
 ### Added

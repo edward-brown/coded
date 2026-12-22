@@ -28,6 +28,9 @@ impl At {
     }
 }
 
+/// Columns kept free beside a comment.
+const NOTE_TAIL: usize = 26;
+
 pub struct Row {
     pub at: At,
     /// Wrapped lines have more than one row.
@@ -196,7 +199,7 @@ impl Review {
                     let note = &self.notes[*n];
                     let here = if note.removed { l.old } else { l.new } == Some(note.to);
                     if here {
-                        rows.push(Row { at: At::Note(f, *n), first: true, text: vec![] });
+                        rows.extend(note_rows(note, At::Note(f, *n), width));
                     }
                     !here
                 });
@@ -205,7 +208,7 @@ impl Review {
                 rows.extend(thread_rows(&self.threads[t], At::Thread(f, t), width, true));
             }
             // Comments whose lines have gone still belong to the file.
-            rows.extend(left.into_iter().map(|n| Row { at: At::Note(f, n), first: true, text: vec![] }));
+            rows.extend(left.into_iter().flat_map(|n| note_rows(&self.notes[n], At::Note(f, n), width)));
             rows.push(Row { at: At::Space, first: true, text: vec![] });
         }
         self.rows = rows;
@@ -433,19 +436,81 @@ impl Review {
         })
     }
 
+    /// Goes to the nearest line you can comment on in this file, if it isn't on one.
+    pub fn to_code(&mut self, seen: &HashSet<u64>) {
+        if self.draft().is_some() {
+            return;
+        }
+        self.anchor = None;
+        let Some(file) = self.file() else { return };
+        if self.is_folded(&self.files[file], seen) {
+            self.fold(false, seen);
+        }
+        let line = |r: &usize| match self.rows[*r].at {
+            At::Item(f, i) => f == file && matches!(self.files[f].items[i], Item::Line(_)),
+            _ => false,
+        };
+        // A comment belongs to the line above it, a heading to the lines below.
+        let above = matches!(self.rows.get(self.cursor).map(|r| r.at), Some(At::Note(..) | At::Thread(..) | At::Space));
+        let before = (0..self.cursor).rev().find(line);
+        let after = (self.cursor..self.rows.len()).find(line);
+        if let Some(r) = if above { before.or(after) } else { after.or(before) } {
+            self.move_to(r);
+        }
+    }
+
     pub fn add_note(&mut self, note: Note, seen: &HashSet<u64>) {
         self.anchor = None;
         self.notes.push(note);
         self.rebuild(seen);
     }
 
+    /// The comment under the cursor.
+    pub fn note(&self) -> Option<usize> {
+        match self.rows.get(self.cursor)?.at {
+            At::Note(_, n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Gives a comment new words, or takes it away.
+    pub fn change_note(&mut self, n: usize, text: Option<String>, seen: &HashSet<u64>) {
+        if n >= self.notes.len() {
+            return;
+        }
+        let is_it = |r: &Row| matches!(r.at, At::Note(_, m) if m == n);
+        let row = self.rows.iter().position(is_it).unwrap_or(self.cursor);
+        let gone = text.is_none();
+        match text {
+            Some(t) => self.notes[n].text = t,
+            None => drop(self.notes.remove(n)),
+        }
+        self.build(seen);
+        self.move_to(row.saturating_sub(gone as usize));
+    }
+
+    /// The rows a comment you're writing goes in place of: the old one, or none after its last line.
+    pub fn rows_of(&self, note: &Note, editing: Option<usize>) -> Range<usize> {
+        let theirs = |at: At| match (editing, at) {
+            (Some(n), At::Note(_, m)) => n == m,
+            (None, At::Item(f, i)) => {
+                let line = match &self.files[f].items[i] {
+                    Item::Line(l) => if note.removed { l.old } else { l.new },
+                    Item::Skipped(_) => None,
+                };
+                self.files[f].path == note.path && line == Some(note.to)
+            }
+            _ => false,
+        };
+        let end = self.rows.iter().rposition(|r| theirs(r.at)).map_or(self.cursor, |r| r) + 1;
+        let start = if editing.is_some() { self.rows.iter().position(|r| theirs(r.at)).unwrap_or(end) } else { end };
+        start..end
+    }
+
     /// Deletes the comment under the cursor.
     pub fn delete_note(&mut self, seen: &HashSet<u64>) -> bool {
         let Some(At::Note(_, n)) = self.rows.get(self.cursor).map(|r| r.at) else { return false };
-        let row = self.cursor;
-        self.notes.remove(n);
-        self.build(seen);
-        self.move_to(row.saturating_sub(1));
+        self.change_note(n, None, seen);
         true
     }
 
@@ -472,6 +537,12 @@ impl Review {
         self.rebuild(seen);
         notes
     }
+}
+
+fn note_rows(note: &Note, at: At, width: usize) -> impl Iterator<Item = Row> {
+    // Room for what's said beside the first row.
+    let rows = words(&note.text, width.saturating_sub(NOTE_TAIL).max(10));
+    rows.into_iter().enumerate().map(move |(i, l)| Row { at, first: i == 0, text: vec![(TEXT, l)] })
 }
 
 /// Open threads in full, settled ones on a single row.

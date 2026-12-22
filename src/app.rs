@@ -1,10 +1,12 @@
 //! State, and what each key, click and background update does to it.
 mod any;
+mod outbox;
 mod pipes;
 mod prs;
 
 use crate::files::Tree;
 use crate::alerts;
+use crate::comment::Writing;
 use crate::diff::{self, FileDiff, Item, Scope};
 use crate::markdown::Row;
 use crate::naming::{self, Kind};
@@ -32,6 +34,7 @@ pub use pipes::{Approve, LogRow, PipeNews, PipeTab, Pipes};
 #[cfg(test)]
 pub use pipes::Overview;
 pub use prs::{News, PrTab, Prs, REVIEW_SKILL};
+use outbox::Outgoing;
 use prs::Then;
 
 pub enum Msg {
@@ -108,7 +111,7 @@ pub enum Dialog {
     Any(Any),
     Pick(Picker),
     New(NewSession),
-    Comment(String),
+    Comment(Writing),
     /// Find in the open file.
     Find(String),
     Tidy(Tidy),
@@ -450,8 +453,8 @@ pub struct App {
     drag: Option<Drag>,
     /// Files to go back to, with the line.
     history: Vec<(PathBuf, usize)>,
-    /// Comments waiting for a session to be ready.
-    queued: Vec<(String, String)>,
+    /// Waiting for a session to be able to take them.
+    outbox: Vec<Outgoing>,
     trees: HashMap<PathBuf, Tree>,
     /// Worktree picked by hand for a session, until the session moves by itself.
     pinned: HashMap<String, (PathBuf, PathBuf)>,
@@ -531,7 +534,7 @@ impl App {
             focused: true,
             drag: None,
             history: vec![],
-            queued: vec![],
+            outbox: vec![],
             trees: HashMap::new(),
             pinned: HashMap::new(),
             fresh: vec![],
@@ -778,7 +781,7 @@ impl App {
 
     pub fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Output => {}
+            Msg::Output => self.send_waiting(),
             Msg::Input(Event::Key(k)) => {
                 self.shift_key(k);
                 if k.kind != KeyEventKind::Release && !matches!(k.code, KeyCode::Modifier(_)) {
@@ -963,10 +966,10 @@ impl App {
             self.watch_current();
         }
         self.tree().refresh();
-        self.send_queued();
         if std::mem::take(&mut self.start_when_known) {
             self.open_session();
         }
+        self.send_waiting();
     }
 
     /// Tells you when a session stops working, unless you're looking at it.
@@ -995,60 +998,60 @@ impl App {
         self.toast = Some((text.into(), Instant::now()));
     }
 
-    /// Puts comments in a session's prompt once it can take them. You press Enter to send.
-    fn send_queued(&mut self) {
-        let ready = |id: &str| self.terms.get(id).filter(|_| self.live.get(id).is_some_and(|l| l.status != Status::Asking));
-        self.queued.retain(|(id, text)| match ready(id) {
-            Some(t) => {
-                t.paste(text);
-                false
+    /// Starts a comment on the selected lines, or opens the one under the cursor.
+    fn write_comment(&mut self) {
+        let writing = if let Some(f) = &self.file {
+            let Some((from, to)) = f.selection() else { return };
+            // The words help Claude find the place if the lines have moved.
+            let first = (from..=to).map(|l| f.line_text(l)).find(|t| !t.trim().is_empty()).unwrap_or_default();
+            let quote: String = first.trim().chars().take(80).collect();
+            let path = f.path.strip_prefix(&f.worktree).unwrap_or(&f.path).to_path_buf();
+            if !f.drawn.contains(&to) {
+                self.jump(to);
             }
-            None => self.terms.contains_key(id),
-        });
+            let Some(f) = &self.file else { return };
+            Writing::new(f.worktree.clone(), Note { path, removed: false, from, to, quote, text: String::new() }, None)
+        } else {
+            let w = self.worktree();
+            let r = self.review();
+            if let Some(n) = r.note() {
+                Writing::new(w, r.notes[n].clone(), Some(n))
+            } else {
+                // From a heading, the nearest line. Otherwise what you type next would run as keys.
+                self.review_step(|r, seen| r.to_code(seen));
+                let Some(draft) = self.review().draft() else {
+                    return self.say("There are no lines to comment on in this file.");
+                };
+                Writing::new(w, draft, None)
+            }
+        };
+        self.dialog = Some(Dialog::Comment(writing));
     }
 
-    fn comment(&mut self, note: &str) {
-        if self.file.is_none() && self.reviewing {
-            // These stay beside the code until you hand them over together.
-            let w = self.worktree();
-            if let Some(r) = self.reviews.get_mut(&w)
-                && let Some(draft) = r.draft()
-            {
-                r.add_note(Note { text: note.into(), ..draft }, &self.seen);
+    /// Sends a comment, or keeps it beside the code for later. On a pull request it's always kept.
+    fn finish_comment(&mut self, w: Writing, later: bool) {
+        let send = !self.prs.on && !later;
+        let note = Note { text: w.text(), ..w.note };
+        if let Some(f) = &mut self.file {
+            f.marked = None;
+        }
+        if let Some(r) = self.reviews.get_mut(&w.worktree) {
+            r.anchor = None;
+            if let Some(n) = w.editing {
+                r.change_note(n, (!send).then(|| note.text.clone()), &self.seen);
             }
-            return;
         }
-        let Some(f) = &mut self.file else { return };
-        let Some((from, to)) = f.selection() else { return };
-        // The words help Claude find the place if the lines have moved.
-        let first = (from..=to).map(|l| f.line_text(l)).find(|t| !t.trim().is_empty()).unwrap_or_default();
-        let quote: String = first.trim().chars().take(80).collect();
-        f.marked = None;
-        let worktree = f.worktree.clone();
-        let path = f.path.strip_prefix(&worktree).unwrap_or(&f.path).to_path_buf();
-        let note = Note { path, removed: false, from, to, quote, text: note.into() };
-        if self.prs.on {
-            let seen = &self.seen;
-            self.reviews.entry(worktree).or_insert_with(Review::new).add_note(note, seen);
-            return self.say("Kept with this pull request. S hands your comments to Claude to post.");
+        if send {
+            return self.send_comments(w.worktree, vec![note]);
         }
-        let Some(id) = self.selected.clone() else { return };
-        let text = self.comment_text(&id, &worktree, &note);
-        if self.is_elsewhere(&id) {
-            self.say("This session is open in another terminal, so the comment has nowhere to go.");
-            return;
+        if w.editing.is_none() {
+            self.keep(w.worktree, vec![note]);
         }
-        if !self.terms.contains_key(&id) {
-            self.open_session();
+        if self.prs.on && self.file.is_some() {
+            self.say("Kept with this pull request. S hands your comments to Claude to post.");
+        } else if !self.prs.on {
+            self.say("Kept in Changes. S sends everything you've kept.");
         }
-        self.queued.push((id.clone(), text));
-        self.send_queued();
-        let waiting = self.queued.iter().any(|(i, _)| *i == id);
-        self.say(if waiting {
-            "Comment saved. It goes in the chat when Claude can take it."
-        } else {
-            "Added to the chat. Comment on more lines, or Esc to go there and send."
-        });
     }
 
     fn relist(&mut self) {
@@ -1308,6 +1311,7 @@ impl App {
 
     /// Called about once a second: picks up edits Claude makes to the file on screen.
     pub fn tick(&mut self) {
+        self.send_waiting();
         self.tick_prs();
         self.tick_pipes();
         if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6)) {
@@ -1336,7 +1340,7 @@ impl App {
                 a.query.extend(text.chars().filter(|c| !c.is_control()));
                 self.any_typed();
             }
-            Some(Dialog::Comment(t)) => t.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            Some(Dialog::Comment(w)) => w.insert(text),
             Some(Dialog::Find(t)) => t.extend(text.chars().filter(|c| !c.is_control())),
             Some(Dialog::Approve(a)) if a.typing => a.comment.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             Some(Dialog::New(n)) if n.field == Field::Description => n.description.extend(text.chars().filter(|c| !c.is_control())),
@@ -1609,7 +1613,7 @@ impl App {
                     let line = f.drawn.get(f.drawn.len() / 4).copied();
                     f.marked = line.map(|l| (l, l));
                 }
-                KeyCode::Enter if f.marked.is_some() => self.dialog = Some(Dialog::Comment(String::new())),
+                KeyCode::Enter if f.marked.is_some() => self.write_comment(),
                 KeyCode::Backspace => self.back(),
                 KeyCode::Tab => self.focus = Focus::Files,
                 KeyCode::Esc if f.marked.is_some() || !self.find.is_empty() => {
@@ -1619,6 +1623,7 @@ impl App {
                 // Back to the review if that's where you opened it.
                 KeyCode::Esc if self.reviewing => self.file = None,
                 KeyCode::Char('S') if self.prs.on => self.hand_over_pr_notes(),
+                KeyCode::Char('S') => self.send_kept(),
                 KeyCode::Esc => self.leave(),
                 _ => {}
             }
@@ -1735,13 +1740,7 @@ impl App {
                     self.say("Move to a comment first, then x deletes it.");
                 }
             }
-            KeyCode::Enter => {
-                if self.review().draft().is_some() {
-                    self.dialog = Some(Dialog::Comment(String::new()));
-                } else {
-                    self.say("Move to a line of code to comment on it.");
-                }
-            }
+            KeyCode::Enter => self.write_comment(),
             KeyCode::Char('o') => self.open_from_review(),
             KeyCode::Char('u') => {
                 let now = self.review().scope;
@@ -1753,7 +1752,7 @@ impl App {
                 };
                 self.press(Button::Scope(other));
             }
-            KeyCode::Char('S') => self.hand_over_notes(),
+            KeyCode::Char('S') => self.send_kept(),
             KeyCode::Char('/') => self.command(k),
             KeyCode::Tab => self.focus = Focus::Files,
             KeyCode::Esc if self.review().anchor.is_some() => self.review().anchor = None,
@@ -1778,39 +1777,22 @@ impl App {
         self.visit(w.join(path), line);
     }
 
-    /// Puts every comment from the review in the chat, for you to send.
-    fn hand_over_notes(&mut self) {
-        let Some(id) = self.selected.clone() else { return };
+    /// Sends every comment you've kept.
+    fn send_kept(&mut self) {
         let w = self.worktree();
-        if self.review().notes.is_empty() {
-            return self.say("There are no comments yet. Enter adds one.");
+        let seen = &self.seen;
+        let notes = self.reviews.get_mut(&w).map(|r| r.take_notes(seen)).unwrap_or_default();
+        if notes.is_empty() {
+            return self.say("There's nothing to send. Tab in the comment box keeps a comment for later.");
         }
-        if self.is_elsewhere(&id) {
-            return self.say("This session is open in another terminal, so the comments have nowhere to go.");
-        }
-        let notes = match self.reviews.get_mut(&w) {
-            Some(r) => r.take_notes(&self.seen),
-            None => return,
-        };
-        let text: String = notes.iter().map(|n| self.comment_text(&id, &w, n)).collect();
-        self.show_chat();
-        if !self.terms.contains_key(&id) {
-            self.open_session();
-        }
-        self.queued.push((id, text));
-        self.send_queued();
-        self.say(if self.queued.is_empty() {
-            "Your comments are in the chat. Press Enter to send them."
-        } else {
-            "Your comments will appear in the chat as soon as Claude can take them."
-        });
+        self.send_comments(w, notes);
     }
 
     fn comment_text(&self, id: &str, worktree: &Path, n: &Note) -> String {
         // Counted from the folder Claude is in, so it finds the right copy of the file.
         let full = worktree.join(&n.path);
         let cwd = self.live.get(id).map_or(worktree, |l| l.cwd.as_path());
-        format!("{} {} (\"{}\"): {}\n", full.strip_prefix(cwd).unwrap_or(&full).display(), n.lines(), n.quote, n.text)
+        format!("{} {} (\"{}\"): {}", full.strip_prefix(cwd).unwrap_or(&full).display(), n.lines(), n.quote, n.text)
     }
 
     fn scroll_file(&mut self, by: isize) {
@@ -1865,18 +1847,15 @@ impl App {
                 KeyCode::Char(' ') => n.change(true),
                 _ => {}
             },
-            Some(Dialog::Comment(t)) => match k.code {
-                KeyCode::Enter if t.trim().is_empty() => self.dialog = None,
-                KeyCode::Enter => {
-                    let note = t.trim().to_string();
-                    self.dialog = None;
-                    self.comment(&note);
+            Some(Dialog::Comment(w)) => match k.code {
+                KeyCode::Enter | KeyCode::Tab if k.modifiers.is_empty() => {
+                    if w.text().is_empty() {
+                        self.dialog = None;
+                    } else if let Some(Dialog::Comment(w)) = self.dialog.take() {
+                        self.finish_comment(w, k.code == KeyCode::Tab);
+                    }
                 }
-                KeyCode::Backspace => {
-                    t.pop();
-                }
-                KeyCode::Char(c) if !ctrl => t.push(c),
-                _ => {}
+                _ => w.key(k),
             },
             Some(Dialog::Find(t)) => match k.code {
                 KeyCode::Enter => self.dialog = None,

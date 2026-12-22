@@ -1,0 +1,178 @@
+//! Messages on their way to a session. Claude has to be able to take them, and they mustn't end up answering
+//! a question it has just asked, so nothing is sent until it has been seen in the prompt.
+use super::*;
+use crate::term::Prompt;
+
+pub(super) struct Outgoing {
+    id: String,
+    text: String,
+    /// Where these came from if they get sent for you. Otherwise the text is left in the prompt.
+    comments: Option<(PathBuf, Vec<Note>)>,
+    pasted: Option<Instant>,
+}
+
+/// How long Claude gets to show what was pasted.
+const PASTE: Duration = Duration::from_secs(3);
+
+enum Next {
+    Wait,
+    Paste,
+    Send,
+    /// Left in the prompt with whatever else is there.
+    Leave,
+    /// It never arrived.
+    Retry,
+}
+
+impl Outgoing {
+    fn next(&self, asking: bool, prompt: &Prompt) -> Next {
+        match (self.pasted, prompt) {
+            (None, _) if asking => Next::Wait,
+            (None, _) if self.comments.is_none() => Next::Paste,
+            (None, Prompt::Empty) => Next::Paste,
+            (None, _) => Next::Wait,
+            (Some(_), Prompt::Holds(t)) if shows(t, &self.text) => Next::Send,
+            (Some(at), _) if at.elapsed() < PASTE => Next::Wait,
+            (Some(_), Prompt::Holds(_)) => Next::Leave,
+            (Some(_), Prompt::Empty) => Next::Retry,
+            // Something is in front of the prompt. What was pasted is still there underneath.
+            (Some(_), Prompt::Missing) => Next::Wait,
+        }
+    }
+}
+
+/// Whether the prompt holds this text and nothing before it. Claude shortens long ones to "[Pasted text #1 +3 lines]".
+fn shows(prompt: &str, text: &str) -> bool {
+    let bare = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let (prompt, text) = (bare(prompt), bare(text));
+    let short = prompt.starts_with("[Pastedtext") && prompt.ends_with(']') && prompt.matches('[').count() == 1;
+    // A long one can scroll inside the prompt, so its end will do.
+    short || prompt == text || (prompt.chars().count() > 40 && text.ends_with(&prompt))
+}
+
+impl App {
+    /// Leaves text in a session's prompt once it can take it. You press Enter to send.
+    pub(super) fn leave_in_prompt(&mut self, id: String, text: String) {
+        self.outbox.push(Outgoing { id, text, comments: None, pasted: None });
+        self.send_waiting();
+    }
+
+    /// Sends comments to the selected session, starting it if it has to. You stay where you are.
+    pub(super) fn send_comments(&mut self, worktree: PathBuf, notes: Vec<Note>) {
+        let Some(id) = self.selected.clone() else { return self.keep(worktree, notes) };
+        if self.is_elsewhere(&id) {
+            self.keep(worktree, notes);
+            return self.say("This session is open in another terminal, so your comment is kept in Changes.");
+        }
+        let text = notes.iter().map(|n| self.comment_text(&id, &worktree, n)).collect::<Vec<_>>();
+        // A gap makes it clear where each one ends, if any has several lines.
+        let text = text.join(if notes.iter().any(|n| n.text.contains('\n')) { "\n\n" } else { "\n" });
+        if !self.terms.contains_key(&id) {
+            self.open_session();
+        }
+        let many = notes.len() > 1;
+        self.outbox.push(Outgoing { id: id.clone(), text, comments: Some((worktree, notes)), pasted: None });
+        self.say(match (self.status(&id), self.terms.get(&id).map(|t| t.prompt())) {
+            (Status::Asking, _) => "Claude is asking you something. This goes once you've answered.",
+            (_, Some(Prompt::Holds(_))) if self.outbox.iter().filter(|o| o.id == id).count() == 1 => {
+                "You have a half-written message in the chat. This goes once you've sent or cleared it."
+            }
+            _ if many => "Sending your comments to Claude",
+            _ => "Sending your comment to Claude",
+        });
+        self.send_waiting();
+    }
+
+    /// Keeps comments beside the code, to send later.
+    pub(super) fn keep(&mut self, worktree: PathBuf, notes: Vec<Note>) {
+        let r = self.reviews.entry(worktree).or_insert_with(Review::new);
+        for n in notes {
+            r.add_note(n, &self.seen);
+        }
+    }
+
+    /// Comments that are waiting for Claude to be able to take them.
+    pub fn waiting(&self) -> usize {
+        self.outbox.iter().filter_map(|o| Some(o.comments.as_ref()?.1.len())).sum()
+    }
+
+    /// Moves each session's next message along. Runs whenever Claude draws something.
+    pub(super) fn send_waiting(&mut self) {
+        let mut busy: Vec<String> = Vec::new();
+        for mut o in std::mem::take(&mut self.outbox) {
+            // One at a time for each session, in order.
+            if busy.contains(&o.id) {
+                self.outbox.push(o);
+                continue;
+            }
+            let Some(t) = self.terms.get(&o.id) else {
+                if self.start_when_known {
+                    self.outbox.push(o);
+                } else if let Some((worktree, notes)) = o.comments {
+                    self.keep(worktree, notes);
+                    self.say("Claude isn't running, so your comment is kept in Changes. S sends it.");
+                }
+                continue;
+            };
+            busy.push(o.id.clone());
+            // Not known to be running yet, so it's still starting.
+            let Some(live) = self.live.get(&o.id) else {
+                self.outbox.push(o);
+                continue;
+            };
+            match o.next(live.status == Status::Asking, &t.prompt()) {
+                Next::Wait => {}
+                Next::Paste => {
+                    t.paste(&o.text);
+                    if o.comments.is_none() {
+                        continue;
+                    }
+                    o.pasted = Some(Instant::now());
+                }
+                Next::Retry => o.pasted = None,
+                Next::Send => {
+                    t.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                    let one = o.comments.is_some_and(|c| c.1.len() == 1);
+                    self.say(if one { "Sent your comment to Claude" } else { "Sent your comments to Claude" });
+                    continue;
+                }
+                Next::Leave => {
+                    self.say("Your comment is in the chat with something else you typed, so it hasn't been sent.");
+                    continue;
+                }
+            }
+            self.outbox.push(o);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_sends_what_it_can_see_in_the_prompt() {
+        let text = "src/a.cs line 1 (\"x\"): why?";
+        let note = |pasted| Outgoing { id: "a".into(), text: text.into(), comments: Some((PathBuf::new(), vec![])), pasted };
+        let holds = |t: &str| Prompt::Holds(t.into());
+        let new = note(None);
+        assert!(matches!(new.next(false, &Prompt::Empty), Next::Paste));
+        // A question, or a message you're part way through.
+        assert!(matches!(new.next(true, &Prompt::Empty), Next::Wait));
+        assert!(matches!(new.next(false, &Prompt::Missing), Next::Wait));
+        assert!(matches!(new.next(false, &holds("half a thought")), Next::Wait));
+
+        let pasted = note(Some(Instant::now()));
+        assert!(matches!(pasted.next(false, &holds("src/a.cs line 1\n(\"x\"): why?")), Next::Send));
+        assert!(matches!(pasted.next(false, &holds("[Pasted text #2 +3 lines]")), Next::Send));
+        assert!(matches!(pasted.next(false, &holds("oh src/a.cs line 1 (\"x\"): why?")), Next::Wait));
+        // A question came up in between, so Enter would answer it.
+        assert!(matches!(pasted.next(false, &Prompt::Missing), Next::Wait));
+
+        let Some(old) = Instant::now().checked_sub(PASTE * 2) else { return };
+        let late = note(Some(old));
+        assert!(matches!(late.next(false, &Prompt::Missing), Next::Wait));
+        assert!(matches!(late.next(false, &Prompt::Empty), Next::Retry));
+        assert!(matches!(late.next(false, &holds("oh and")), Next::Leave));
+    }
+}

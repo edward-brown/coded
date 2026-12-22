@@ -128,6 +128,7 @@ In an open file:
 | `f` | find text |
 | drag, or `v` and arrows | select lines |
 | Enter | comment on the selected lines |
+| `S` | send the comments you've kept |
 | Backspace | back to the file you came from |
 
 Click a path such as `CheckoutService.cs:12` to open it at that line, in a file or in the chat. Part of
@@ -147,8 +148,9 @@ one scroll. It updates as Claude works.
 | Space | mark the file as seen, and go to the next one |
 | Left, Right | fold and unfold a file |
 | Enter | comment on the line, or on lines you've dragged over or picked with `v` |
+| Enter on a comment | change it |
 | `x` | delete the comment under the cursor |
-| `S` | put all your comments in the chat, ready to send |
+| `S` | send the comments you've kept |
 | `o` | open the file at this line |
 | `u` | switch between everything on the branch and what isn't committed |
 
@@ -162,8 +164,7 @@ In the list on the left:
 - Going to a file opens the folder it's in.
 - In a pull request, `1 open` or `┃1` beside a file means it has one open discussion.
 
-A seen file stays folded until its changes are different. Comments stay beside the code until you press
-`S`, but they're lost if you quit first.
+A seen file stays folded until its changes are different.
 
 ### Pull requests
 
@@ -263,11 +264,23 @@ coded can't start, cancel or re-run a pipeline.
 | `-` | skipped |
 | `○` | not started |
 
-### Commenting on a file
+### Commenting
 
-Select some lines, press Enter and type a note. It goes into the session's prompt with the file, line
-numbers and first line, but isn't sent. Add as many as you like, then press Enter in the chat to send
-them together.
+Select some lines in a file, or go to a line in **Changes**, then press Enter. A box opens under the lines.
+
+![Writing a comment under the two lines it's about, in the changes](docs/screenshots/writing.svg)
+
+- Enter sends it to Claude straight away, with the file, line numbers and first line. You stay where you
+  are, so you can carry on reading.
+- Tab keeps it beside the code in **Changes** instead. `S` sends everything you've kept in one message.
+  Comments you haven't sent are lost if you quit.
+- Ctrl-J starts a new line. Alt-Enter and Shift-Enter do too, in terminals that report them.
+- Enter on a comment you've kept opens it again to change or send, and `x` deletes it.
+
+If Claude is working, it reads your comment at its next step. If it's asking you something, or you have a
+half-written message in the chat, your comment waits until that's done, and the bottom bar says so.
+
+Comments on a pull request work differently, because other people see them. See [Pull requests](#pull-requests).
 
 ![Two selected lines of code, and a comment about them](docs/screenshots/comment.svg)
 
@@ -361,6 +374,8 @@ Archived sessions are hidden, whether they were archived in Claude Code or in Je
 | `src/prs.rs` | pull requests from Azure DevOps |
 | `src/app/prs.rs`, `src/ui/prs.rs` | keys and drawing for pull requests |
 | `src/app/any.rs`, `src/ui/any.rs` | the anything menu |
+| `src/comment.rs`, `src/ui/comment.rs` | writing a comment beside its lines |
+| `src/app/outbox.rs` | sending comments once Claude can take them |
 | `src/pipes.rs` | pipelines, runs and approvals from Azure DevOps |
 | `src/app/pipes.rs`, `src/ui/pipes.rs` | keys and drawing for pipelines |
 | `src/repo.rs` | git queries |

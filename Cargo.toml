@@ -1,6 +1,6 @@
 [package]
 name = "coded"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Claude Code sessions, their worktree files and a file viewer in one terminal window"

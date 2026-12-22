@@ -280,9 +280,21 @@ fn screenshots_review() {
     // The plan is first, so mark it seen, then comment on the second change in the next file.
     press(&mut d.app, &[KeyCode::Char(' '), KeyCode::Char('n'), KeyCode::Char('n'), KeyCode::Char('n')]);
     press(&mut d.app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
-    press(&mut d.app, &"What if the card belongs to someone else? Add a test for it.".chars().map(KeyCode::Char).collect::<Vec<_>>());
-    press(&mut d.app, &[KeyCode::Enter, KeyCode::Char('n')]);
+    press(&mut d.app, &"What if the card belongs to someone else? Add a test for it. We had this with book tokens too.".chars().map(KeyCode::Char).collect::<Vec<_>>());
+    press(&mut d.app, &[KeyCode::Tab, KeyCode::Char('n')]);
     check("review", &mut d.app);
+}
+
+#[test]
+fn screenshots_writing() {
+    let mut d = demo("writing");
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    d.app.review_now();
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
+    press(&mut d.app, &[KeyCode::Char(' '), KeyCode::Char('n'), KeyCode::Char('n'), KeyCode::Char('n')]);
+    press(&mut d.app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Char('v'), KeyCode::Down, KeyCode::Enter]);
+    d.app.handle(Msg::Input(Event::Paste("What if the card belongs to someone else?\n\nAdd a test where the code is real but another customer bought it.".into())));
+    check("writing", &mut d.app);
 }
 
 #[test]
@@ -498,9 +510,55 @@ fn screenshots_comment() {
     let mut d = demo("comment");
     let path = d.app.worktree().join("src/Orders/CheckoutService.cs");
     d.app.open_file_now(path);
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
     d.app.file.as_mut().unwrap().marked = Some((8, 9));
-    d.app.dialog = Some(Dialog::Comment("What if the card belongs to someone else? Add a test for it.".into()));
+    press(&mut d.app, &[KeyCode::Enter]);
+    d.app.handle(Msg::Input(Event::Paste("What if the card belongs to someone else?\n\nAdd a test where the code is real but another customer bought it.".into())));
     check("comment", &mut d.app);
+}
+
+#[test]
+fn comments_need_a_line_and_stay_until_sent() {
+    let mut d = demo("comments");
+    d.app.review_now();
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
+    let text = |t: &str| t.chars().map(KeyCode::Char).collect::<Vec<_>>();
+    let seen = d.app.seen.clone();
+    // On a file's heading. The words used to run as keys, and the spaces marked files as seen.
+    press(&mut d.app, &[KeyCode::Enter]);
+    press(&mut d.app, &text("why is this here"));
+    assert!(matches!(&d.app.dialog, Some(Dialog::Comment(w)) if w.text() == "why is this here"));
+    press(&mut d.app, &[KeyCode::Tab]);
+    assert_eq!(d.app.review().notes.len(), 1);
+    assert_eq!(d.app.seen, seen);
+    // Enter on it opens it again. Leaving with Esc changes nothing.
+    let on_note = |a: &mut App| {
+        let r = a.review();
+        r.cursor = r.rows().iter().position(|r| matches!(r.at, crate::review::At::Note(..))).unwrap();
+    };
+    on_note(&mut d.app);
+    press(&mut d.app, &[KeyCode::Enter]);
+    press(&mut d.app, &text(" at all"));
+    press(&mut d.app, &[KeyCode::Esc]);
+    assert_eq!(d.app.review().notes[0].text, "why is this here");
+    press(&mut d.app, &[KeyCode::Enter]);
+    press(&mut d.app, &text(" now"));
+    d.app.handle(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL))));
+    press(&mut d.app, &text("please"));
+    press(&mut d.app, &[KeyCode::Tab]);
+    assert_eq!(d.app.review().notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["why is this here now\nplease"]);
+    // Its session is open in another terminal, so sending can't work and nothing is lost.
+    let id = d.app.selected.clone().unwrap();
+    d.app.terms.remove(&id);
+    press(&mut d.app, &[KeyCode::Up, KeyCode::Enter]);
+    press(&mut d.app, &text("and this"));
+    press(&mut d.app, &[KeyCode::Enter]);
+    assert_eq!(d.app.review().notes.len(), 2);
+    press(&mut d.app, &[KeyCode::Char('S')]);
+    assert_eq!((d.app.review().notes.len(), d.app.waiting()), (2, 0));
+    assert!(d.app.reviewing);
 }
 
 const CHAT: &str = "\

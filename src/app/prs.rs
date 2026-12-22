@@ -416,8 +416,7 @@ impl App {
         }
         let Some(r) = self.reviews.get_mut(&w).filter(|r| !r.notes.is_empty()) else { return };
         let notes = r.take_notes(&self.seen);
-        self.queued.push((id, posting_request(pr, &notes)));
-        self.send_queued();
+        self.leave_in_prompt(id, posting_request(pr, &notes));
         self.say("Your comments go in Claude's prompt. Press Enter there to have it post them.");
     }
 

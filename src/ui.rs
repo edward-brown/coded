@@ -1,5 +1,6 @@
 //! Drawing. Nothing here changes what the app does, apart from noting where things are.
 mod any;
+mod comment;
 mod pipes;
 mod prs;
 
@@ -654,14 +655,20 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
                 }
                 put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(if open { TEAL } else { DIM }));
             }
-            At::Note(_, n) => {
+            At::Note(..) => {
+                // All of it lights up, as Enter and x work on all of it.
+                let lit = focused && r.rows().get(r.cursor).is_some_and(|c| c.at == row.at);
                 if lit {
                     fill(buf, line, SELECTED);
                 }
                 let x = put(buf, line, DIFF_GUTTER - 2, 0, "┃ ", fg(AMBER));
-                let tail = if lit { "x deletes" } else if on_pr { "not posted" } else { "not sent" };
-                put(buf, line, x, 0, &fit(&r.notes[n].text, line.width.saturating_sub(x + width(tail) + 3)), fg(WHITE));
-                put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(AMBER));
+                let tail = if lit { "Enter edits, x deletes" } else if on_pr { "not posted" } else { "not sent" };
+                for (_, text) in &row.text {
+                    put(buf, line, x, 0, text, fg(WHITE));
+                }
+                if row.first {
+                    put(buf, line, line.width.saturating_sub(width(tail) + 1), 0, tail, fg(AMBER));
+                }
             }
         }
     }
@@ -927,6 +934,10 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         if f.marked.is_some() {
             keys.extend([("Enter", "comment on these lines".to_string()), ("Esc", "clear".into())]);
         }
+        let kept = app.reviews.get(&app.worktree()).map_or(0, |r| r.notes.len());
+        if kept > 0 && !app.prs.on {
+            keys.push(("S", format!("send {kept} comment{}", if kept == 1 { "" } else { "s" })));
+        }
         if f.diff().is_some() {
             keys.push(("d", if app.mode() == Mode::Changes { "without changes" } else { "with changes" }.into()));
         }
@@ -957,7 +968,7 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         let mut keys = vec![("n N", "next, previous change".to_string()), ("] [", "file".into()), ("Space", "seen".into()), ("Enter", "comment".into())];
         if notes > 0 {
             let s = if notes == 1 { "" } else { "s" };
-            keys.push(("S", if app.prs.on { format!("have Claude post {notes} comment{s}") } else { format!("put {notes} comment{s} in the chat") }));
+            keys.push(("S", if app.prs.on { format!("have Claude post {notes} comment{s}") } else { format!("send {notes} comment{s}") }));
         }
         if app.prs.on {
             keys.extend([("V", "vote".into()), ("Tab", "Claude".into())]);
@@ -982,6 +993,18 @@ fn footer(app: &App, buf: &mut Buffer, area: Rect) {
     let area = inset(area, 1);
     if let Some((text, _)) = app.toast.as_ref().filter(|_| !app.prefix) {
         put(buf, area, 0, 0, &fit(text, area.width), fg(AMBER));
+        return;
+    }
+    let area = match app.waiting() {
+        0 => area,
+        n => {
+            let text = format!("{n} comment{} waiting for Claude", if n == 1 { "" } else { "s" });
+            put_right(buf, area, 0, &text, fg(AMBER));
+            Rect { width: area.width.saturating_sub(width(&text) + 2), ..area }
+        }
+    };
+    // The keys you'd see here don't work while you're writing.
+    if matches!(app.dialog, Some(Dialog::Comment(_))) {
         return;
     }
     if !app.prefix && app.focus == Focus::Main && (app.pipes.on || app.file.is_some() || app.reviewing || app.on_overview()) {
@@ -1029,6 +1052,11 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 0 => put(buf, a, 0, 2, "You can pick them up again next time.", fg(DIM)),
                 1 => put(buf, a, 0, 2, "Claude is still working in 1 of them and will stop.", fg(AMBER)),
                 b => put(buf, a, 0, 2, &format!("Claude is still working in {b} of them and will stop."), fg(AMBER)),
+            };
+            match app.waiting() + app.reviews.values().map(|r| r.notes.len()).sum::<usize>() {
+                0 => 0,
+                1 => put(buf, a, 0, 3, "You'll lose 1 comment you haven't sent.", fg(AMBER)),
+                c => put(buf, a, 0, 3, &format!("You'll lose {c} comments you haven't sent."), fg(AMBER)),
             };
             put(buf, a, 0, 4, "y quit    n stay", fg(TEXT));
             None
@@ -1130,38 +1158,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 _ => None,
             }
         }
-        Dialog::Comment(text) => {
-            // At the bottom, or the top if the lines are down there, so it doesn't cover them.
-            let (name, lines, last) = match &app.file {
-                Some(f) => {
-                    let (from, to) = f.selection()?;
-                    let lines = if from == to { format!("line {from}") } else { format!("lines {from}-{to}") };
-                    (f.path.clone(), lines, f.drawn.iter().rposition(|l| *l == to).unwrap_or(0))
-                }
-                None => {
-                    let r = app.reviews.get(&app.worktree())?;
-                    let d = r.draft()?;
-                    (d.path.clone(), d.lines(), r.selection().end().saturating_sub(r.scroll))
-                }
-            };
-            let name = name.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let low = last as u16 + 14 > all.height;
-            let y = if low { all.y + 2 } else { all.bottom() - 10 };
-            let a = popup_at(buf, all, 84, 8, y);
-            put(buf, a, 0, 0, &fit(&format!("Comment on {name} {lines}"), a.width), bold);
-            let chars: Vec<char> = text.chars().collect();
-            let rows: Vec<String> = chars.chunks(a.width as usize - 1).map(|c| c.iter().collect()).collect();
-            let skip = rows.len().saturating_sub(3);
-            for (y, r) in rows.iter().skip(skip).enumerate() {
-                put(buf, a, 0, 2 + y as u16, r, fg(TEXT));
-            }
-            let enter = if app.prs.on {
-                "Enter keeps it here until you hand them over"
-            } else if app.file.is_some() { "Enter puts it in the chat for you to send" } else { "Enter keeps it here until you hand them over" };
-            put(buf, a, 0, 5, &format!("{enter}    Esc cancel"), fg(DIM));
-            let last = (rows.len() - skip).max(1) as u16 - 1;
-            Some(Position::new(a.x + rows.last().map_or(0, |r| width(r)).min(a.width - 1), a.y + 2 + last))
-        }
+        Dialog::Comment(w) => comment::draw(app, w, buf),
         Dialog::Find(text) => {
             let line = Rect { y: all.bottom() - 1, height: 1, ..all };
             Clear.render(line, buf);

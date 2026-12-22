@@ -665,7 +665,7 @@ impl App {
         self.leave_pipes();
         self.launch(id.clone(), args, &dir);
         if self.terms.contains_key(&id) {
-            self.queued.push((id.clone(), text));
+            self.leave_in_prompt(id.clone(), text);
             self.say("The log goes in Claude's prompt. Press Enter there to send it.");
         }
         self.select(id, false);
