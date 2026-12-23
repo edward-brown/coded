@@ -2003,9 +2003,9 @@ impl App {
                 }
                 KeyCode::Char(c) if n.field == Field::Description && !ctrl => n.description.push(c),
                 // Typing a number anywhere else means the ticket.
-                KeyCode::Char(c) if !ctrl && let Some(c) = naming::ticket_char(&n.ticket, c) => {
+                KeyCode::Char(c) if !ctrl && naming::ticket_char(&n.ticket, c).is_some() => {
                     n.field = Field::Ticket;
-                    n.ticket.push(c);
+                    n.ticket.extend(naming::ticket_char(&n.ticket, c));
                     n.ticket_changed(&self.worktrees);
                 }
                 KeyCode::Char(' ') => n.change(true),
