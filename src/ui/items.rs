@@ -114,9 +114,10 @@ pub fn draw_list(app: &mut App, buf: &mut Buffer, area: Rect) {
                     fill(buf, line, SELECTED);
                 }
                 let (glyph, colour) = mark(&i.status);
-                put(buf, text, 0, 0, glyph, fg(colour));
-                put(buf, text, 2, 0, &i.id.to_string(), fg(DIM));
-                let x = 2 + ids + 1;
+                // Set in a little, under its heading.
+                put(buf, text, 2, 0, glyph, fg(colour));
+                put(buf, text, 4, 0, &i.id.to_string(), fg(DIM));
+                let x = 4 + ids + 1;
                 let room = text.width.saturating_sub(x);
                 let mut end: Spans = if i.yours { ticket::progress(app, &i.id.to_string(), width(&i.title), room).unwrap_or_default() } else { vec![] };
                 if end.is_empty() {

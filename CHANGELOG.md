@@ -4,6 +4,12 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.21.1 - 2026-12-23
+
+### Changed
+
+- Tickets are set in a little under their headings, such as Yours and Other people.
+
 ## 0.21.0 - 2026-12-23
 
 ### Added
