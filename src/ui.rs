@@ -2,6 +2,7 @@
 mod any;
 mod chats;
 mod comment;
+mod items;
 mod pipes;
 mod prs;
 mod settings;
@@ -166,11 +167,15 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
         return finish(app, frame, cursor, true_colour);
     }
     let left_w = match app.side_width {
-        _ if app.hide_side => 0,
+        // There's nothing else to pick a ticket from.
+        _ if app.hide_side && !app.items.on => 0,
         Some(w) => w.clamp(24, all.width.saturating_sub(40).max(24)),
         None => (all.width * 30 / 100).clamp(28, 56),
     };
     let body = Rect { y: all.y + 2, height: all.height - 3, ..all };
+    if app.items.on {
+        return draw_items(app, frame, body, left_w, true_colour);
+    }
     let left = Rect { width: left_w, ..body };
     let gap = if app.hide_side { 0 } else { 1 };
     let right = Rect { x: left_w + gap, width: all.width - left_w - gap, ..body };
@@ -267,6 +272,29 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     finish(app, frame, cursor, true_colour);
 }
 
+/// Tickets take the whole height of the left side, as no files go with them.
+fn draw_items(app: &mut App, frame: &mut Frame, body: Rect, left_w: u16, true_colour: bool) {
+    let buf = frame.buffer_mut();
+    header(app, buf, Rect { y: body.y - 2, height: 1, ..body });
+    for x in body.x..body.right() {
+        buf[(x, body.y - 1)].set_symbol("─").set_fg(LINE);
+    }
+    for y in body.y..body.bottom() {
+        buf[(left_w, y)].set_symbol("│").set_fg(LINE);
+    }
+    buf[(left_w, body.y - 1)].set_symbol("┬");
+    let right = Rect { x: left_w + 1, width: body.width - left_w - 1, ..body };
+    for x in right.x..right.right() {
+        buf[(x, right.y + 1)].set_symbol("─").set_fg(LINE);
+    }
+    let main = Rect { y: right.y + 2, height: right.height - 2, x: right.x + 1, width: right.width - 1 };
+    app.buttons.clear();
+    app.areas = Areas { main, divider: Rect { x: left_w, width: 1, ..body }, ..Areas::default() };
+    items::draw_list(app, buf, Rect { width: left_w, ..body });
+    items::draw_main(app, buf, inset(Rect { height: 1, ..right }, 1), main);
+    finish(app, frame, None, true_colour);
+}
+
 /// The bottom bar and anything in front, then the colours this terminal has.
 fn finish(app: &App, frame: &mut Frame, mut cursor: Option<Position>, true_colour: bool) {
     let all = frame.area();
@@ -318,6 +346,8 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     let mut place = app.short(&w);
     if app.settings.is_some() {
         place = "Settings".into();
+    } else if app.items.on {
+        place = "Azure DevOps".into();
     } else if app.pipes.on {
         let on = app.pipes.list.iter().flatten().find(|p| Some(p.id) == app.pipes.selected);
         place = on.map_or("Azure DevOps".into(), |p| format!("Azure DevOps  {}", p.name));
@@ -380,7 +410,10 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
         (0, w) => (String::new(), format!("… {w} questions")),
         (a, w) => (format!("? {a}  "), format!("… {w}")),
     };
-    if end + 2 + width(&asking) + width(&wanting) <= head.width {
+    // Better a short one than none, with four tabs beside it.
+    let short = |s: &str| s.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    let (asking, wanting) = if end + 2 + width(&asking) + width(&wanting) > head.width { (short(&asking), short(&wanting)) } else { (asking, wanting) };
+    if end + 1 + width(&asking) + width(&wanting) <= head.width {
         let x = put(buf, head, head.width - width(&asking) - width(&wanting), 0, &asking, fg(AMBER));
         put(buf, head, x, 0, &wanting, fg(RESEARCH));
     }
@@ -998,6 +1031,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("c", "chat"),
         ("i", "ticket"),
         ("N", "next step"),
+        ("T", if app.items.on { "sessions" } else { "tickets" }),
         ("e", "files"),
         ("d", "changes"),
         ("o", "overview"),
@@ -1019,7 +1053,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
     .into_iter()
     .filter(|(k, _)| match *k {
         "o" => app.prs.on,
-        "r" | "l" => app.prs.remote.is_some(),
+        "r" | "l" | "T" => app.prs.remote.is_some(),
         _ => true,
     })
     .map(|(k, w)| (k.to_string(), if app.prs.on && k == "c" { "Claude" } else { w }))
@@ -1077,7 +1111,10 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         }
         keys
     } else if app.on_ticket() {
-        [("N", "next step"), ("Enter", "open the session"), ("p", "plan"), ("d", "changes"), ("Up Down", "phase"), ("Esc", "back to chat")].map(|(k, w)| (k, w.to_string())).to_vec()
+        // Only an open ticket in Azure DevOps has one to change.
+        let status = app.ticket.as_ref().is_some_and(|t| app.items.for_ticket(&t.id).is_some());
+        let all = [("N", "next step"), ("Enter", "open the session"), ("p", "plan"), ("d", "changes"), ("t", "status"), ("Up Down", "phase"), ("Esc", "back to chat")];
+        all.into_iter().filter(|(k, _)| *k != "t" || status).map(|(k, w)| (k, w.to_string())).collect()
     } else if app.prs.on && !app.reviewing {
         let mut keys: Vec<(&str, String)> = Vec::new();
         if let Some(p) = app.prs.current() {
@@ -1147,6 +1184,9 @@ fn footer(app: &App, buf: &mut Buffer, area: Rect) {
     }
     if let Some(p) = app.settings.as_ref().filter(|_| !app.prefix) {
         return keys_and_more(buf, area, &settings::keys(app, p));
+    }
+    if app.items.on && !app.prefix {
+        return keys_and_more(buf, area, &items::keys(app));
     }
     if !app.prefix && app.focus == Focus::Main && (app.pipes.on || app.file.is_some() || app.reviewing || app.on_overview() || app.on_ticket()) {
         return local_keys(app, buf, area);
@@ -1232,7 +1272,16 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 ("A", "approve or reject"),
                 ("c, w, R", "ask Claude why it failed, web, refresh"),
             ];
-            let (name, file) = if app.pipes.on { ("In a pipeline", pipe) } else if app.prs.on { ("In a pull request", pr) } else { ("In a file", file) };
+            let item = [
+                ("s", "start work: mark it as yours, and start a session"),
+                ("t, a, b", "change its status, who has it, or its board"),
+                ("c", "comment on it"),
+                ("/, B", "search, or show one board"),
+                ("x", "open or close the groups"),
+                ("i, N", "how far it has got, and its next step"),
+                ("w, R", "open on the web, refresh"),
+            ];
+            let (name, file) = if app.items.on { ("In tickets", item) } else if app.pipes.on { ("In a pipeline", pipe) } else if app.prs.on { ("In a pull request", pr) } else { ("In a file", file) };
             let a = popup(buf, all, 66, (keys.len() + file.len() + 7) as u16);
             put(buf, a, 0, 0, &format!("After {}", set::prefix()), bold);
             let mut y = 1;
@@ -1261,7 +1310,9 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             None
         }
         Dialog::New(n) => {
-            let a = popup(buf, all, 74, 10);
+            let found = n.matches.len() as u16;
+            let claims = n.can_claim();
+            let a = popup(buf, all, 74, 10 + found + claims as u16);
             put(buf, a, 0, 0, "New session", bold);
             let label = |buf: &mut Buffer, y: u16, field: Field, text: &str| {
                 let on = n.field == field;
@@ -1284,30 +1335,55 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 x = put(buf, a, x, 2, &format!(" {text} "), style) + 1;
             }
             label(buf, 3, Field::Ticket, "Ticket");
-            let ticket = put(buf, a, X, 3, &n.ticket, fg(TEXT));
-            label(buf, 4, Field::Description, "Description");
+            let ticket = put(buf, a, X, 3, if n.find.is_empty() { &n.ticket } else { &n.find }, fg(TEXT));
+            if n.ticket.is_empty() && n.find.is_empty() && app.items.list.is_some() {
+                put(buf, a, X, 3, "a number, or words from its title", fg(FAINT));
+            } else if !n.find.is_empty() && found == 0 {
+                put_right(buf, a, 3, "no open ticket has that", fg(DIM));
+            }
+            for (y, i) in n.matches.iter().enumerate() {
+                let line = Rect { x: a.x + X, y: a.y + 4 + y as u16, width: a.width - X, height: 1 };
+                fill(buf, line, if y == n.match_at { SELECTED } else { PANEL });
+                let (glyph, colour) = items::mark(&i.status);
+                put(buf, line, 0, 0, glyph, fg(colour));
+                let x = put(buf, line, 2, 0, &format!("{} ", i.id), fg(DIM));
+                let who = if i.yours { "yours".into() } else { i.who.as_ref().map_or("nobody".into(), |w| w.name.clone()) };
+                put(buf, line, x, 0, &fit(&i.title, line.width.saturating_sub(x + width(&who) + 1)), if y == n.match_at { bold } else { fg(TEXT) });
+                put_right(buf, line, 0, &who, fg(DIM));
+            }
+            // What's below moves down to make room.
+            let below = |y: u16| y + found;
+            label(buf, below(4), Field::Description, "Description");
             let typed = fit_left(&n.description, a.width.saturating_sub(X + 1));
-            let described = put(buf, a, X, 4, &typed, fg(TEXT));
+            let described = put(buf, a, X, below(4), &typed, fg(TEXT));
             if n.description.is_empty() {
                 let hint = if n.about().is_empty() { "optional" } else { n.about() };
-                put(buf, a, X, 4, hint, fg(FAINT));
+                put(buf, a, X, below(4), hint, fg(FAINT));
             }
-            label(buf, 5, Field::Place, "Where");
+            label(buf, below(5), Field::Place, "Where");
             let place = match &n.places[n.place] {
                 Place::Existing(p) => format!("{}, which has this ticket", p.file_name().unwrap_or_default().to_string_lossy()),
                 Place::NewWorktree => "its own new worktree".into(),
                 Place::Main => "the main folder".into(),
             };
-            put(buf, a, X, 5, &fit(&place, a.width - X), fg(TEXT));
-            put(buf, a, 0, 7, "Enter start    Up/Down move    Left/Right change    Esc cancel", fg(DIM));
+            put(buf, a, X, below(5), &fit(&place, a.width - X), fg(TEXT));
+            if claims {
+                label(buf, below(6), Field::Claim, "Azure");
+                let x = put(buf, a, X, below(6), if n.claim { "[x] " } else { "[ ] " }, fg(if n.claim { GREEN } else { DIM }));
+                put(buf, a, x, below(6), "mark it as mine and being worked on", fg(TEXT));
+            }
+            let keys = if n.find.is_empty() { "Enter start    Up/Down move    Left/Right change    Esc cancel" } else { "Enter pick it    Up/Down move    Esc cancel" };
+            put(buf, a, 0, below(7) + claims as u16, keys, fg(DIM));
             match n.field {
                 Field::Ticket => Some(Position::new(a.x + ticket, a.y + 3)),
-                Field::Description => Some(Position::new(a.x + described.min(a.width - 1), a.y + 4)),
+                Field::Description => Some(Position::new(a.x + described.min(a.width - 1), a.y + below(4))),
                 _ => None,
             }
         }
         Dialog::Comment(w) => comment::draw(app, w, buf),
         Dialog::Chats(c) => chats::draw(app, c, buf, all),
+        Dialog::Item(d) => items::draw_dialog(app, d, buf, all),
+        Dialog::Board(p) => items::draw_boards(app, p, buf, all),
         Dialog::Next(n) => ticket::draw_next(app, n, buf, all),
         Dialog::Find(text) => {
             let line = Rect { y: all.bottom() - 1, height: 1, ..all };

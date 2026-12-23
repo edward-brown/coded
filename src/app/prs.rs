@@ -112,6 +112,7 @@ impl App {
         if self.prs.remote.is_none() {
             return self.say("Pull requests need a repository whose origin is in Azure DevOps.");
         }
+        self.items.on = false;
         if self.prs.on {
             return;
         }

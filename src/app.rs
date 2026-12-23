@@ -1,6 +1,7 @@
 //! State, and what each key, click and background update does to it.
 mod any;
 mod chats;
+mod items;
 mod next;
 mod outbox;
 mod pipes;
@@ -10,6 +11,7 @@ mod settings;
 mod ticket;
 
 use crate::files::Tree;
+use crate::items::{Category, Item as AzureTicket};
 use crate::alerts;
 use crate::comment::Writing;
 use crate::diff::{self, FileDiff, Item, Scope};
@@ -44,6 +46,7 @@ pub use pipes::Overview;
 pub use prs::{News, PrTab, Prs, review_command};
 pub use settings::{Page, Row as SettingRow, rows as setting_rows};
 pub use chats::Chats;
+pub use items::{Board, BoardPick, Edit, ItemDialog, ItemNews, Items, ListRow, is_board};
 pub use next::{Act, Next};
 use outbox::Outgoing;
 pub use ticket::Ticket;
@@ -69,6 +72,7 @@ pub enum Msg {
     Chats(String, Vec<crate::chats::Hit>),
     News(News),
     Pipes(PipeNews),
+    Items(ItemNews),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -101,6 +105,11 @@ pub enum Button {
     PrList(bool),
     PrTab(PrTab),
     PipeList,
+    ItemList,
+    /// Start typing a search for tickets.
+    ItemSearch,
+    /// Pick which board to show.
+    ItemBoard,
     PipeTab(PipeTab),
     Approve,
 }
@@ -137,6 +146,10 @@ pub enum Dialog {
     Tidy(Tidy),
     /// What comes next for a ticket.
     Next(Next),
+    /// Something to change about a ticket.
+    Item(ItemDialog),
+    /// Which board's tickets to show.
+    Board(items::BoardPick),
     /// Which of `Vote::ALL`, and how far you've got.
     Approve(Approve),
     Vote { at: usize, confirming: bool, sending: bool },
@@ -161,6 +174,15 @@ pub struct NewSession {
     pub field: Field,
     /// Ticket number to description, from the work folders.
     pub known: HashMap<String, String>,
+    /// Words to find a ticket by, and the ones that have them.
+    pub find: String,
+    pub matches: Vec<AzureTicket>,
+    pub match_at: usize,
+    /// The ticket in Azure DevOps, if it's an open one.
+    pub item: Option<AzureTicket>,
+    /// Mark it as yours when the session starts.
+    pub claim: bool,
+    items: Vec<AzureTicket>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -169,14 +191,17 @@ pub enum Field {
     Ticket,
     Description,
     Place,
+    Claim,
 }
 
 impl Field {
-    pub const ALL: [Field; 4] = [Field::Skill, Field::Ticket, Field::Description, Field::Place];
+    pub const ALL: [Field; 5] = [Field::Skill, Field::Ticket, Field::Description, Field::Place, Field::Claim];
 
-    fn step(self, by: usize) -> Self {
-        let at = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
-        Self::ALL[(at + by) % Self::ALL.len()]
+    fn step(self, forward: bool, claims: bool) -> Self {
+        // Only a ticket that can be found can be marked as yours.
+        let all = &Self::ALL[..if claims { 5 } else { 4 }];
+        let at = all.iter().position(|f| *f == self).unwrap_or(0);
+        all[(at + if forward { 1 } else { all.len() - 1 }) % all.len()]
     }
 }
 
@@ -190,6 +215,12 @@ impl NewSession {
             place: 0,
             field: Field::Skill,
             known: naming::work_folders(worktrees),
+            find: String::new(),
+            matches: vec![],
+            match_at: 0,
+            item: None,
+            claim: false,
+            items: vec![],
         };
         n.ticket_changed(worktrees);
         n
@@ -203,6 +234,42 @@ impl NewSession {
         }
         self.places = existing.into_iter().chain(new).collect();
         self.place = 0;
+        self.item = self.items.iter().find(|i| i.id.to_string() == self.ticket).cloned();
+        if let Some(i) = &self.item {
+            self.known.entry(self.ticket.clone()).or_insert_with(|| i.title.clone());
+        }
+    }
+
+    /// Open tickets have turned up, to find by name.
+    fn look_up(&mut self, items: &[AzureTicket]) {
+        self.items = items.to_vec();
+        self.item = self.items.iter().find(|i| i.id.to_string() == self.ticket).cloned();
+        if let Some(i) = &self.item {
+            self.known.entry(self.ticket.clone()).or_insert_with(|| i.title.clone());
+        }
+        self.search();
+    }
+
+    fn search(&mut self) {
+        let words: Vec<String> = self.find.to_lowercase().split_whitespace().map(String::from).collect();
+        let has = |i: &&AzureTicket| !words.is_empty() && words.iter().all(|w| i.title.to_lowercase().contains(w));
+        self.matches = self.items.iter().filter(has).take(6).cloned().collect();
+        self.match_at = 0;
+    }
+
+    /// Takes the ticket that's picked in the list under the search.
+    fn take_match(&mut self, worktrees: &[Worktree]) {
+        if let Some(i) = self.matches.get(self.match_at) {
+            self.ticket = i.id.to_string();
+            self.find.clear();
+            self.matches.clear();
+            self.ticket_changed(worktrees);
+        }
+    }
+
+    /// It's a ticket that isn't already being worked on by you.
+    pub fn can_claim(&self) -> bool {
+        self.item.as_ref().is_some_and(|i| !i.yours || i.status.category != Category::Doing)
     }
 
     /// What was typed, or else what the ticket's work folder says.
@@ -226,6 +293,7 @@ impl NewSession {
                 self.kind = all[turn(at, all.len())];
             }
             Field::Place => self.place = turn(self.place, self.places.len()),
+            Field::Claim => self.claim = !self.claim,
             _ => {}
         }
     }
@@ -433,6 +501,7 @@ pub struct App {
     pub reviews: HashMap<PathBuf, Review>,
     pub prs: Prs,
     pub pipes: Pipes,
+    pub items: Items,
     /// When Shift was last tapped, with nothing pressed since.
     shift: Option<Instant>,
     /// Changes you've marked as seen, by `FileDiff::id`.
@@ -539,6 +608,7 @@ impl App {
             reviews: HashMap::new(),
             prs: Prs::default(),
             pipes: Pipes::default(),
+            items: Items::default(),
             shift: None,
             seen: std::collections::HashSet::new(),
             buttons: vec![],
@@ -683,7 +753,8 @@ impl App {
             // Any of the ticket's sessions may know what it's about, those named by a skill best.
             let on_it = || self.sessions.iter().filter(|s| s.ticket == ticket && !s.about.is_empty());
             let about = on_it().find(|s| s.kind.is_some()).or_else(|| on_it().next()).map(|s| s.about.clone());
-            let name = if ticket.is_empty() { "No ticket".into() } else { about.unwrap_or_default() };
+            let named = || self.items.for_ticket(ticket).map(|i| i.title.clone());
+            let name = if ticket.is_empty() { "No ticket".into() } else { about.or_else(named).unwrap_or_default() };
             let open = self.open_tickets.contains(ticket);
             let selected = group.iter().any(|i| Some(&self.sessions[*i].id) == self.selected.as_ref());
             rows.push(Entry::Ticket { ticket: ticket.into(), name, count: group.len(), open, selected });
@@ -786,6 +857,9 @@ impl App {
                 if on { self.show_prs() } else { self.leave_prs() }
             }
             Button::PipeList => self.show_pipes(),
+            Button::ItemList => self.show_items(),
+            Button::ItemSearch => self.items.typing = true,
+            Button::ItemBoard => self.items_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::NONE)),
             Button::PipeTab(t) => self.show_pipe_tab(t),
             Button::Approve => self.start_approving(),
             Button::PrTab(t) => self.show_pr_tab(t),
@@ -952,6 +1026,10 @@ impl App {
                 self.news(n);
                 self.find_anything();
             }
+            Msg::Items(n) => {
+                self.item_news(n);
+                self.find_anything();
+            }
             Msg::Pipes(n) => {
                 self.pipe_news(n);
                 self.find_anything();
@@ -1060,7 +1138,7 @@ impl App {
         let wanted = set::get().on(Id::Alerts);
         for (id, l) in self.live.iter().filter(|_| wanted) {
             let stopped = l.status != Status::Working && was.get(id).is_some_and(|w| w.status == Status::Working);
-            let looking = self.focused && self.settings.is_none() && !self.pipes.on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
+            let looking = self.focused && self.settings.is_none() && !self.pipes.on && !self.items.on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
             if stopped
                 && !looking
                 && let Some(s) = self.all.iter().find(|s| &s.id == id)
@@ -1077,6 +1155,9 @@ impl App {
     /// Something on screen is moving, so it needs drawing again soon.
     pub fn animating(&self) -> bool {
         if self.settings.is_some() || !set::get().on(Id::Spinner) {
+            return false;
+        }
+        if self.items.on {
             return false;
         }
         if self.pipes.on {
@@ -1432,6 +1513,7 @@ impl App {
         self.send_waiting();
         self.tick_prs();
         self.tick_pipes();
+        self.tick_items();
         if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6)) {
             self.toast = None;
         }
@@ -1462,6 +1544,9 @@ impl App {
             Some(Dialog::Chats(_)) => self.chats_paste(text),
             Some(Dialog::Next(n)) if n.editing => n.command.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c })),
             Some(Dialog::Find(t)) => t.extend(text.chars().filter(|c| !c.is_control())),
+            Some(Dialog::Item(ItemDialog { edit: Edit::Comment(t) | Edit::Status { comment: t, typing: true, .. } | Edit::Who { typed: t, .. } | Edit::Move { typed: t, .. }, sending: false, .. })) => {
+                t.extend(text.trim().chars().map(|c| if c.is_control() { ' ' } else { c }));
+            }
             Some(Dialog::Approve(a)) if a.typing => a.comment.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             Some(Dialog::New(n)) if n.field == Field::Description => n.description.extend(text.chars().filter(|c| !c.is_control())),
             Some(Dialog::New(n)) => {
@@ -1475,6 +1560,8 @@ impl App {
             None => {
                 if self.settings.is_some() {
                     self.settings_paste(text);
+                } else if self.items.on {
+                    self.items_paste(text);
                 } else if self.file.is_none()
                     && !self.pipes.on
                     && !self.reviewing
@@ -1497,7 +1584,7 @@ impl App {
         if std::mem::take(&mut self.prefix) {
             // Twice sends one to Claude, which uses Ctrl-G for "open in editor".
             return match first {
-                true if self.pipes.on || self.settings.is_some() => {}
+                true if self.pipes.on || self.items.on || self.settings.is_some() => {}
                 true => self.pane_key(k),
                 false => self.command(k),
             };
@@ -1506,6 +1593,8 @@ impl App {
             self.prefix = true;
         } else if self.settings.is_some() {
             self.settings_key(k);
+        } else if self.items.on {
+            self.items_key(k);
         } else if self.pipes.on {
             self.pipe_key(k);
         } else if self.focus == Focus::Files {
@@ -1520,6 +1609,9 @@ impl App {
             self.settings = None;
         }
         // Most of these are about sessions, so go back to them first.
+        if self.items.on && !matches!(k.code, KeyCode::Char(' ' | ',' | 'T' | 'm' | '?' | 'q' | 't')) {
+            self.items.on = false;
+        }
         if self.pipes.on && !matches!(k.code, KeyCode::Char(' ' | ',' | 'l' | 'b' | 'm' | '?' | 'q' | 't')) {
             self.leave_pipes();
         }
@@ -1537,6 +1629,8 @@ impl App {
             KeyCode::Char('d') => self.show_changes_tab(),
             KeyCode::Char('l') if self.pipes.on => self.leave_pipes(),
             KeyCode::Char('l') => self.show_pipes(),
+            KeyCode::Char('T') if self.items.on => self.items.on = false,
+            KeyCode::Char('T') => self.show_items(),
             KeyCode::Char('r') if self.prs.on => self.leave_prs(),
             KeyCode::Char('r') => self.show_prs(),
             KeyCode::Char('o') if self.prs.on => self.show_pr_tab(PrTab::Overview),
@@ -1558,7 +1652,12 @@ impl App {
                 let items = self.worktrees.iter().map(|w| (self.short(&w.path), w.path.to_string_lossy().into())).collect();
                 self.dialog = Some(Dialog::Pick(Picker::new(PickKind::Worktree, items)));
             }
-            KeyCode::Char('n') => self.dialog = Some(Dialog::New(NewSession::new(&self.worktrees))),
+            KeyCode::Char('n') => {
+                self.want_items();
+                let mut n = NewSession::new(&self.worktrees);
+                n.look_up(self.items.list.as_deref().unwrap_or_default());
+                self.dialog = Some(Dialog::New(n));
+            }
             KeyCode::Char('f') => self.dialog = Some(Dialog::Pick(Picker::new(PickKind::Text, vec![]))),
             KeyCode::Char('b') => {
                 self.hide_side = !self.hide_side;
@@ -1964,6 +2063,9 @@ impl App {
         if !ctrl && self.approve_key(k) {
             return;
         }
+        if matches!(self.dialog, Some(Dialog::Item(_))) {
+            return self.item_key(k);
+        }
         if matches!(self.dialog, Some(Dialog::Next(_))) {
             return self.next_key(k);
         }
@@ -1984,14 +2086,31 @@ impl App {
                 KeyCode::Char(c @ ('y' | 'n')) => self.agree(c == 'y'),
                 _ => {}
             },
+            Some(Dialog::Board(_)) => self.board_key(k),
+            Some(Dialog::Item(_)) => {}
+            // While you're finding a ticket, the arrows and Enter are for the ones it found.
+            Some(Dialog::New(n)) if n.field == Field::Ticket && !n.find.is_empty() && !ctrl => match k.code {
+                KeyCode::Up => n.match_at = n.match_at.saturating_sub(1),
+                KeyCode::Down => n.match_at = (n.match_at + 1).min(n.matches.len().saturating_sub(1)),
+                KeyCode::Enter | KeyCode::Tab => n.take_match(&self.worktrees),
+                KeyCode::Backspace => {
+                    n.find.pop();
+                    n.search();
+                }
+                KeyCode::Char(c) => {
+                    n.find.push(c);
+                    n.search();
+                }
+                _ => {}
+            },
             Some(Dialog::New(n)) => match k.code {
                 KeyCode::Enter => {
                     if let Some(Dialog::New(n)) = self.dialog.take() {
-                        self.start_session(n, None);
+                        self.start_new(n);
                     }
                 }
-                KeyCode::Tab | KeyCode::Down => n.field = n.field.step(1),
-                KeyCode::BackTab | KeyCode::Up => n.field = n.field.step(Field::ALL.len() - 1),
+                KeyCode::Tab | KeyCode::Down => n.field = n.field.step(true, n.can_claim()),
+                KeyCode::BackTab | KeyCode::Up => n.field = n.field.step(false, n.can_claim()),
                 KeyCode::Left => n.change(false),
                 KeyCode::Right => n.change(true),
                 KeyCode::Backspace if n.field == Field::Ticket => {
@@ -2007,6 +2126,12 @@ impl App {
                     n.field = Field::Ticket;
                     n.ticket.extend(naming::ticket_char(&n.ticket, c));
                     n.ticket_changed(&self.worktrees);
+                }
+                KeyCode::Char(c) if n.field == Field::Ticket && !ctrl && c.is_alphabetic() && !n.items.is_empty() => {
+                    n.ticket.clear();
+                    n.ticket_changed(&self.worktrees);
+                    n.find.push(c);
+                    n.search();
                 }
                 KeyCode::Char(' ') => n.change(true),
                 _ => {}
@@ -2140,6 +2265,9 @@ impl App {
             MouseEventKind::ScrollDown => 3,
             _ => 0,
         };
+        if self.items.on {
+            return self.items_mouse(m);
+        }
         if self.pipes.on {
             return self.pipe_mouse(at, click, wheel);
         }

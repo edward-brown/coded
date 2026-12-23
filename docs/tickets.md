@@ -27,6 +27,8 @@ Click the ticket, or press Ctrl-G `i`, for the whole picture:
 - Up and Down move between phases, to see their tasks and checks. It opens on the one finished last.
 - `p` opens the plan at that phase, `d` opens the changes and Enter opens the session.
 - Clicking an open ticket again closes it in the list.
+- If it's an open ticket in Azure DevOps, its status there is shown too, and `t` changes it. Once it's merged, `t`
+  offers to close it. See [Azure DevOps tickets](azure-devops.md#tickets).
 
 coded reads `docs/work/214-anything/plan.md`. If several worktrees have a copy, it takes the one with the most
 ticked, then the one in the ticket's own worktree. It needs a **Status** row

@@ -101,7 +101,8 @@ Search what you and Claude said in every session, and copy it into the chat you'
 
 ### See it through to live
 
-Review pull requests with your team's comments beside the code, then watch the pipeline and approve its stages.
+Pick a ticket and start work on it, review pull requests with your team's comments beside the code, then watch the
+pipeline and approve its stages.
 [More about Azure DevOps](docs/azure-devops.md)
 
 ![A deploy's stages, two of them waiting for approval](docs/screenshots/pipelines.svg)
@@ -111,7 +112,7 @@ Review pull requests with your team's comments beside the code, then watch the p
 - **It starts out set up for how I work.** The ticket features expect plans in `docs/work` and the names of my own
   skills. <kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>,</kbd> opens [the settings](docs/settings.md), where you can change them to yours or
   turn them off.
-- **Pull requests and pipelines are Azure DevOps only.** They don't show up for other repositories.
+- **Tickets, pull requests and pipelines are Azure DevOps only.** They don't show up for other repositories.
 - **Quitting ends the sessions it opened.** You can pick them up again next time.
 - **It relies on some undocumented files.** Claude Code's session files can change, so names or worktrees may go
   wrong after an update until coded catches up.
@@ -123,7 +124,7 @@ Review pull requests with your team's comments beside the code, then watch the p
 - [Guide](docs/guide.md): everything it does, and every key
 - [Tickets and plans](docs/tickets.md): progress, the next step and session names
 - [Settings](docs/settings.md): what you can change, for yourself or a whole team
-- [Azure DevOps](docs/azure-devops.md): pull requests and pipelines
+- [Azure DevOps](docs/azure-devops.md): tickets, pull requests and pipelines
 - [How it works](docs/how-it-works.md): what it reads and writes, and working on the code
 
 ---

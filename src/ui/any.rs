@@ -22,7 +22,8 @@ pub fn draw(app: &App, buf: &mut Buffer, all: Rect, a: &Any) -> Position {
         let azure = app.prs.remote.is_some();
         let none = match FILTERS[a.filter].0 {
             _ if a.busy => "Looking",
-            "PRs" | "Pipelines" if !azure => "This repository isn't in Azure DevOps.",
+            "Tickets" | "PRs" | "Pipelines" if !azure => "This repository isn't in Azure DevOps.",
+            "Tickets" if app.items.list.is_none() => "Asking Azure DevOps",
             "PRs" if app.prs.list.is_none() => "Asking Azure DevOps",
             "Pipelines" if app.pipes.list.is_none() => "Asking Azure DevOps",
             "Text" if a.query.trim().chars().count() < 3 => "Type three letters or more to search inside files.",
@@ -44,6 +45,7 @@ pub fn draw(app: &App, buf: &mut Buffer, all: Rect, a: &Any) -> Position {
                 let (glyph, _, colour) = app.sessions.iter().find(|s| s.id == *id).map_or(("", "", DIM), |s| look_at(app, s));
                 (glyph, colour)
             }
+            Go::Item(id) => app.items.known(*id).map_or(("", DIM), |i| items::mark(&i.status)),
             Go::Pr(id) => app.prs.list.iter().flatten().find(|p| p.id == *id).map_or(("", DIM), |p| prs::mark(app, p)),
             Go::Pipeline(id) => app.pipes.pipeline_state(*id).map_or(("", DIM), |s| pipes::mark(s, app.frame)),
             _ => ("", DIM),

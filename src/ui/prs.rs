@@ -12,15 +12,22 @@ pub fn draw_switch(app: &mut App, buf: &mut Buffer, head: Rect) -> u16 {
     }
     let count = app.prs.list.as_ref().map_or(0, Vec::len);
     let prs = if count > 0 { format!("PRs {count}") } else { "PRs".into() };
-    let on = if app.pipes.on { 2 } else { app.prs.on as usize };
-    let tabs = [("Sessions", Button::PrList(false)), (prs.as_str(), Button::PrList(true)), ("Pipelines", Button::PipeList)];
+    let on = match (app.items.on, app.prs.on, app.pipes.on) {
+        (true, ..) => 1,
+        (_, _, true) => 3,
+        (_, true, _) => 2,
+        _ => 0,
+    };
+    let tabs = [("Sessions", Button::PrList(false)), ("Tickets", Button::ItemList), (prs.as_str(), Button::PrList(true)), ("Pipelines", Button::PipeList)];
+    // Closer together, if that's what it takes.
+    let gap = if tabs.iter().map(|t| width(t.0) + 2).sum::<u16>() <= head.width { 2 } else { 1 };
     let mut end = 0;
     for (i, (text, button)) in tabs.into_iter().enumerate() {
-        let from = if i > 0 { end + 2 } else { 0 };
+        let from = if i > 0 { end + gap } else { 0 };
         let style = if i == on { fg(WHITE).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { fg(DIM) };
         end = put(buf, head, from, 0, text, style);
         // How many approvals are waiting, wherever you are.
-        if i == 2 && app.pipes.all_for_you() > 0 {
+        if i == 3 && app.pipes.all_for_you() > 0 {
             end = put(buf, head, end + 1, 0, &app.pipes.all_for_you().to_string(), fg(AMBER));
         }
         app.buttons.push((Rect { x: head.x + from, y: head.y, width: end - from, height: 1 }, button));
@@ -166,13 +173,13 @@ pub fn draw_overview(app: &mut App, buf: &mut Buffer, area: Rect) {
     }
 }
 
-type Spans = Vec<(Style, String)>;
+pub type Spans = Vec<(Style, String)>;
 
-fn plain_row(spans: Spans) -> TextRow {
+pub fn plain_row(spans: Spans) -> TextRow {
     TextRow { spans, bg: None, line: 0, changed: false, links: vec![] }
 }
 
-fn markdown_rows(text: &str, width: usize, indent: &str, colour: Color) -> Vec<TextRow> {
+pub fn markdown_rows(text: &str, width: usize, indent: &str, colour: Color) -> Vec<TextRow> {
     let none = Marks::Lines(Default::default());
     let shift = indent.width();
     let rows = markdown::parse(text).rows(width.saturating_sub(shift), &none).into_iter();

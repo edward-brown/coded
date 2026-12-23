@@ -34,6 +34,7 @@ pub enum Id {
     Azure,
     Review,
     Approvals,
+    StartBoard,
     DiffColours,
     Spinner,
     Prefix,
@@ -60,7 +61,7 @@ impl Section {
             Section::Types => "Session types",
             Section::Tickets => "Tickets and plans",
             Section::Next => "Next steps",
-            Section::Azure => "PRs and pipelines",
+            Section::Azure => "Azure DevOps",
             Section::Look => "Look",
             Section::Keys => "Keys",
         }
@@ -127,7 +128,7 @@ macro_rules! spec {
     };
 }
 
-pub const ALL: [Spec; 27] = [
+pub const ALL: [Spec; 28] = [
     spec!(Alerts, ("general", "notifications"), General, "When Claude needs you", "Notifications", "Tells you when a session finishes or asks something, unless you're looking at it.", "alerts desktop sound", How::Switch, Me, ON),
     spec!(Questions, ("general", "mark_questions"), General, "When Claude needs you", "Mark sessions ending in a question", "Lists them under Happening now with the question, for a day or until you reply.", "asked reply waiting", How::Switch, Me, ON),
     spec!(Chrome, ("general", "chrome"), General, "Starting sessions", "Let Claude use Chrome", "Claude can open and control your browser when you ask. It takes up some of each session's context.", "browser", How::Switch, Me, ON),
@@ -148,9 +149,10 @@ pub const ALL: [Spec; 27] = [
     spec!(NextBuild, ("next", "build"), Next, "What N does when a ticket is", "ready to build", "Runs in a new session, which starts from the plan and nothing else.", "command implement", How::Text(template_ok), IfAgreed, ""),
     spec!(NextPhase, ("next", "phase"), Next, "What N does when a ticket is", "between phases", "Sent to the session that's building it.", "message continue", How::Text(template_ok), IfAgreed, "Phase {done} looks good. Start phase {next}"),
     spec!(NextPr, ("next", "pull_request"), Next, "What N does when a ticket is", "built", "Runs in the session that built it.", "command pull request pr", How::Text(template_ok), IfAgreed, "/cs-pr"),
-    spec!(Azure, ("pull_requests", "azure_devops"), Azure, "", "Use Azure DevOps", "Shows pull requests and pipelines, if that's where the repository is. It uses the az command.", "prs pipelines tabs github", How::Switch, Anyone, ON),
+    spec!(Azure, ("pull_requests", "azure_devops"), Azure, "", "Use Azure DevOps", "Shows tickets, pull requests and pipelines, if that's where the repository is. It uses the az command.", "prs pipelines tickets tabs github", How::Switch, Anyone, ON),
     spec!(Review, ("pull_requests", "review"), Azure, "Pull requests", "Review one with", "What Claude runs when you press r on a pull request.", "command skill", How::Text(template_ok), IfAgreed, "/cs-pr-review {pr}"),
     spec!(Approvals, ("pull_requests", "approval_notifications"), Azure, "Pipelines", "Tell me when one needs approval", "A notification, once you've opened Pipelines. You always confirm before coded approves anything.", "alerts deploy", How::Switch, Me, ON),
+    spec!(StartBoard, ("tickets", "start_work_board"), Azure, "Tickets", "Starting work moves it to", "A board or backlog by name, such as Now. Empty leaves it where it is. You see it before it happens.", "backlog iteration sprint assign", How::Text(any_ok), Anyone, ""),
     spec!(DiffColours, ("look", "changes"), Look, "", "Changes", "Blue and orange are easier to tell apart if you're colour-blind.", "colours diff added removed", How::Choice(&[GREEN_RED, BLUE_ORANGE]), Me, GREEN_RED),
     spec!(Spinner, ("look", "spinner"), Look, "", "Spinner", "Turns beside a session while Claude works. Off shows a still dot.", "animation movement", How::Switch, Me, ON),
     spec!(Prefix, ("keys", "first_key"), Keys, "", "First key", "Pressed before the other keys. Twice sends it on to Claude.", "ctrl shortcut prefix tmux", How::Choice(&["Ctrl-G", "Ctrl-A", "Ctrl-B", "Ctrl-K", "Ctrl-T", "Ctrl-X"]), Me, "Ctrl-G"),
@@ -162,6 +164,10 @@ impl Id {
         // In the same order, which a test checks.
         &ALL[self as usize]
     }
+}
+
+fn any_ok(_: &str) -> Result<()> {
+    Ok(())
 }
 
 fn options_ok(s: &str) -> Result<()> {

@@ -3,7 +3,8 @@
 //! `cargo test` fails when they no longer match the app. To redraw them:
 //!
 //!     UPDATE_SCREENSHOTS=1 cargo test screenshots
-use crate::app::{App, Button, Dialog, Msg, News, PrTab, SettingRow, Sort};
+use crate::app::{App, Button, Dialog, Edit, ItemNews, Msg, News, PrTab, SettingRow, Sort};
+use crate::items::{Assign, Category, Item, Outcome, Person};
 use crate::naming::Kind;
 use crate::prs::{Check, Comment, Details, Group, Pr, Remote, Reviewer, Thread};
 use crate::repo;
@@ -123,7 +124,7 @@ fn check(name: &str, app: &mut App) {
     for _ in 0..2 {
         terminal.draw(|f| ui::draw(app, f, true)).unwrap();
     }
-    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on && app.settings.is_none()) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_) | Dialog::Next(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on && app.settings.is_none() && !app.items.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_) | Dialog::Next(_) | Dialog::Item(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
     save_or_compare(name, &drawn);
 }
@@ -1282,7 +1283,7 @@ fn finds_anything_and_opens_it() {
     assert_eq!((app.pipes.on, app.pipes.selected), (true, Some(2)));
     // Tab narrows it to one kind.
     app.open_any();
-    press(app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab]);
+    press(app, &[KeyCode::Tab; 4]);
     typed(app, "b");
     let Some(Dialog::Any(a)) = &app.dialog else { panic!() };
     assert!(!a.shown.is_empty() && a.shown.iter().all(|f| matches!(f.go, Go::Pipeline(_))));
@@ -1442,4 +1443,181 @@ fn settings_and_previews_fit_any_window() {
             }
         }
     }
+}
+
+/// Tickets on three boards, some of them yours.
+fn with_items(app: &mut App) {
+    let now = crate::app::now();
+    app.prs.remote = Some(Remote { org: "https://dev.azure.com/acme".into(), project: "Paperback".into(), repo: "Paperback".into() });
+    let item = |id: u64, title: &str, kind: &str, status: (&str, Category), who: &str, board: &str, hours: i64| Item {
+        id,
+        title: title.into(),
+        kind: kind.into(),
+        status: crate::items::Status { name: status.0.into(), category: status.1 },
+        who: Some(who).filter(|w| !w.is_empty()).map(|w| Person { name: w.into(), unique: format!("{}@example.com", w.to_lowercase()) }),
+        yours: who == "Ed",
+        board: format!("Paperback\\{board}"),
+        area: "Paperback".into(),
+        changed: now - hours * 3600 - 30,
+        rank: id as f64,
+    };
+    let (new, active, resolved) = (("New", Category::ToDo), ("Active", Category::Doing), ("Resolved", Category::Resolved));
+    let list = vec![
+        item(214, "Gift cards at checkout", "User Story", active, "Ed", "Now", 1),
+        item(231, "Faster search", "User Story", active, "Ed", "Now", 3),
+        item(198, "Stock alerts", "User Story", resolved, "Ed", "Now", 26),
+        item(219, "Refund emails", "User Story", new, "", "Up next", 49),
+        item(240, "Totals wrong with two cards", "Bug", new, "", "Up next", 90),
+        item(236, "Wish lists", "User Story", new, "", "Up next", 140),
+        item(221, "Export orders as CSV", "User Story", new, "", "Later", 500),
+        item(187, "Sort books by series", "User Story", new, "", "Later", 900),
+        item(226, "Loyalty points", "User Story", active, "Priya", "Now", 4),
+        item(233, "Basket on phones", "User Story", active, "Tom", "Now", 5),
+        item(205, "Reading lists", "User Story", resolved, "Sam", "Now", 24),
+    ];
+    let all = [new, active, resolved, ("Closed", Category::Closed), ("Removed", Category::Removed)];
+    let statuses: Vec<_> = all.iter().map(|(n, c)| crate::items::Status { name: n.to_string(), category: *c }).collect();
+    let project = crate::items::Project { statuses: ["User Story", "Bug"].map(|k| (k.to_string(), statuses.clone())).into(), boards: ["Paperback", "Paperback\\Now", "Paperback\\Up next", "Paperback\\Later"].map(String::from).into() };
+    let said = |author: &str, days: i64, text: &str| Comment { author: author.into(), when: now - days * 86400 - 30, text: text.into() };
+    let details = crate::items::Details {
+        item: list[3].clone(),
+        changed_by: "Priya".into(),
+        priority: Some(2),
+        description: "When a refund goes through, email the customer to say how much came back and where it went. At the moment they only find out from their bank.".into(),
+        steps: String::new(),
+        criteria: "- An email goes out within a minute of the refund\n- It says how much went back on a gift card, and how much to the bank card\n- Customers can turn these emails off".into(),
+        links: vec![crate::items::Link { what: "Predecessor".into(), id: 214, pr: false, item: Some(list[0].clone()) }],
+        comments: vec![said("Priya", 2, "Support get about ten calls a week about this."), said("Sam", 1, "Can we reuse the receipt template?")],
+        comments_problem: None,
+    };
+    app.handle(Msg::Items(ItemNews::List(Ok(list), project, "ed@example.com".into())));
+    app.handle(Msg::Items(ItemNews::Details(219, Ok(Box::new(details)))));
+}
+
+#[test]
+fn screenshots_tickets() {
+    let mut d = demo("tickets");
+    with_items(&mut d.app);
+    d.app.show_item(219);
+    check("tickets", &mut d.app);
+}
+
+#[test]
+fn screenshots_start_work() {
+    let mut d = demo("start-work");
+    let mut s = (*settings::get()).clone();
+    s.set(Id::StartBoard, Some("Now"), false).unwrap();
+    settings::put_in_use(s);
+    with_items(&mut d.app);
+    d.app.show_item(219);
+    press(&mut d.app, &[KeyCode::Char('s')]);
+    check("start-work", &mut d.app);
+}
+
+#[test]
+fn tickets_are_changed_only_once_you_say_and_stop_if_someone_got_there_first() {
+    let mut d = demo("ticket-changes");
+    let app = &mut d.app;
+    with_items(app);
+    app.show_item(219);
+    let sessions = app.sessions.len();
+    let screen = |a: &mut App| {
+        let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+        t.draw(|f| ui::draw(a, f, true)).unwrap();
+        t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+    };
+    let sending = |a: &App| matches!(&a.dialog, Some(Dialog::Item(i)) if i.sending);
+    // Nothing goes until Enter, and then Esc can't take it back.
+    press(app, &[KeyCode::Char('s'), KeyCode::Esc]);
+    assert!(app.dialog.is_none());
+    press(app, &[KeyCode::Char('s')]);
+    let Some(Dialog::Item(i)) = &app.dialog else { panic!() };
+    let Edit::Start { change, command, .. } = &i.edit else { panic!() };
+    let change = change.clone();
+    assert_eq!((&change.who, change.status.as_deref(), &change.board, command.as_str()), (&Some(Assign::You), Some("Active"), &None, "/cs-plan 219"));
+    press(app, &[KeyCode::Enter]);
+    assert!(sending(app));
+    press(app, &[KeyCode::Esc]);
+    assert!(sending(app) && app.sessions.len() == sessions);
+    // Tom had it first, so no session starts.
+    let tom = Person { name: "Tom".into(), unique: "tom@example.com".into() };
+    let taken = Item { who: Some(tom), status: crate::items::Status { name: "Active".into(), category: Category::Doing }, ..app.items.known(219).unwrap().clone() };
+    app.handle(Msg::Items(ItemNews::Changed(219, change.clone(), Ok(Outcome::Moved(Box::new(taken.clone()), "Tom".into())))));
+    assert!(screen(app).contains("219 has changed since you looked") && app.sessions.len() == sessions);
+    press(app, &[KeyCode::Enter]);
+    assert!(app.dialog.is_none() && app.items.known(219).unwrap().who == taken.who);
+    // A new status, refused and then taken.
+    press(app, &[KeyCode::Char('t'), KeyCode::Down, KeyCode::Down, KeyCode::Tab]);
+    press(app, &"Live now".chars().map(KeyCode::Char).collect::<Vec<_>>());
+    press(app, &[KeyCode::Enter, KeyCode::Enter]);
+    assert!(sending(app));
+    app.handle(Msg::Items(ItemNews::Changed(219, change, Err("Rule Error".into()))));
+    assert!(!sending(app) && screen(app).contains("Azure DevOps said no: Rule Error"));
+    press(app, &[KeyCode::Esc]);
+    let closed = Item { status: crate::items::Status { name: "Closed".into(), category: Category::Closed }, ..taken };
+    let to = crate::items::Change { status: Some("Closed".into()), ..Default::default() };
+    app.handle(Msg::Items(ItemNews::Changed(219, to, Ok(Outcome::Done(Box::new(closed))))));
+    assert!(app.toast.as_ref().unwrap().0 == "219 is Closed." && app.items.list.iter().flatten().all(|i| i.id != 219));
+}
+
+#[test]
+fn tickets_can_be_found_by_name_and_closed_once_merged() {
+    let mut d = demo("ticket-names");
+    let app = &mut d.app;
+    with_items(app);
+    let text = |t: &str| t.chars().map(KeyCode::Char).collect::<Vec<_>>();
+    // In a new session.
+    app.prefix = true;
+    press(app, &[KeyCode::Char('n'), KeyCode::Down]);
+    press(app, &text("wish"));
+    press(app, &[KeyCode::Enter]);
+    let Some(Dialog::New(n)) = &app.dialog else { panic!() };
+    assert_eq!((n.ticket.as_str(), n.about(), n.claim, n.can_claim()), ("236", "Wish lists", false, true));
+    // Marked as yours first, if you ask.
+    press(app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Char(' '), KeyCode::Enter]);
+    assert!(matches!(&app.dialog, Some(Dialog::Item(i)) if i.sending && i.item.id == 236));
+    app.dialog = None;
+    // In the anything menu.
+    app.open_any();
+    press(app, &text("loyalty"));
+    press(app, &[KeyCode::Enter]);
+    assert!(app.items.on && app.items.selected == Some(226));
+    // One board at a time, with the first of what's left picked.
+    press(app, &[KeyCode::Char('B')]);
+    press(app, &text("lat"));
+    press(app, &[KeyCode::Enter]);
+    assert_eq!((app.items.showing().as_str(), app.items.selected), ("Later", Some(187)));
+    app.show_item(214);
+    assert_eq!((app.items.showing().as_str(), app.items.selected), ("All", Some(214)));
+    // Merged, but still open there.
+    app.work.get_mut("214").unwrap().merged = true;
+    press(app, &[KeyCode::Char('i')]);
+    assert!(app.on_ticket() && !app.items.on);
+    press(app, &[KeyCode::Char('t')]);
+    let Some(Dialog::Item(i)) = &app.dialog else { panic!() };
+    assert!(matches!(i.edit, Edit::Status { at: 3, .. }) && i.item.id == 214);
+}
+
+#[test]
+fn tickets_fit_any_window() {
+    let mut d = demo("ticket-sizes");
+    let app = &mut d.app;
+    with_items(app);
+    app.show_item(219);
+    for (w, h) in [(60, 14), (90, 24), (200, 60)] {
+        for k in ['s', 't', 'a', 'b', 'c', 'B', '/', '?'] {
+            press(app, &[KeyCode::Char(k)]);
+            if k == '?' {
+                app.command(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+            }
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| ui::draw(app, f, true)).unwrap();
+            press(app, &[KeyCode::Esc]);
+        }
+    }
+    // And the pages for tickets and new sessions, which show more with these about.
+    app.command(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+    press(app, &[KeyCode::Down, KeyCode::Char('s')]);
+    let mut t = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    t.draw(|f| ui::draw(app, f, true)).unwrap();
 }

@@ -32,6 +32,7 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | `N` | this ticket's next step |
 | `e` | the Files tab (arrows, Enter) |
 | `d` | the Changes tab |
+| `T` | [tickets](azure-devops.md#tickets), and back to sessions |
 | `r` | pull requests, and back to sessions |
 | `o` | a pull request's overview |
 | `l` | pipelines, and back to sessions |
@@ -95,7 +96,7 @@ leaves them out, or you can turn it off in the settings.
 
 ![The new session form, with a skill, a ticket and where to start](screenshots/new-session.svg)
 
-Pick a [session type](settings.md#session-types), type the ticket number and press Enter. Claude starts with that type's command straight away.
+Pick a [session type](settings.md#session-types), type the ticket's number, or words from its title if it's in Azure DevOps, and press Enter. Claude starts with that type's command straight away.
 
 - If the ticket already has a worktree, the session starts there. Otherwise it gets a new one, or uses the main folder if you've chosen that in the settings. **Where**
   changes that.
@@ -109,18 +110,18 @@ it. If Claude finished on a question, the notification says what it is. `coded -
 
 ## The anything menu
 
-Ctrl-G Space searches everything at once: sessions, pull requests, pipelines, files, text inside files, actions
+Ctrl-G Space searches everything at once: sessions, tickets, pull requests, pipelines, files, text inside files, actions
 and settings.
 
 ![Searching for "gift" finds a session, a pull request, files and lines of text](screenshots/anything.svg)
 
 - Before you type, it shows what's waiting for you, then recent sessions and the tabs.
-- Type a tab's name to go there: Sessions, PRs, Pipelines, Changes, Files or Chat.
+- Type a tab's name to go there: Sessions, Tickets, PRs, Pipelines, Changes, Files or Chat.
 - Tab narrows it to one kind. Up and Down move, Enter opens and Esc closes.
 - Files match on a few letters of their name, so `gcs` finds `GiftCardStore.cs`. Text needs three letters or
   more.
 - Files and text come from the worktree you're on.
-- The first time you open it, it fetches your pull requests and pipelines so it can search them.
+- The first time you open it, it fetches your tickets, pull requests and pipelines so it can search them.
 
 **Tapping Shift twice.** Start coded with `--double-shift` to open the menu that way too. To always have it,
 turn it on under **Keys** in the [settings](settings.md) and restart coded.

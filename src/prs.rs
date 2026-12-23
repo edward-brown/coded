@@ -191,6 +191,9 @@ pub fn az(args: &[&str]) -> Result<Value> {
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
         let line = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("az stopped without saying why");
+        // When az itself breaks, what matters is at the end.
+        let broke = line.contains("failed with an unexpected error");
+        let line = if broke { said.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("To ")).unwrap_or(line) } else { line };
         let line = line.trim_start_matches("ERROR: ");
         bail!("{}", without_json(line));
     }

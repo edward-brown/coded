@@ -188,6 +188,7 @@ impl App {
             return self.say("Pipelines need a repository whose origin is in Azure DevOps.");
         }
         self.leave_prs();
+        self.items.on = false;
         self.pipes.on = true;
         self.focus = Focus::Main;
         if self.pipes.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
@@ -198,8 +199,9 @@ impl App {
         }
     }
 
+    /// Leaves tickets too, as whatever comes next is on show in place of either.
     pub(super) fn leave_pipes(&mut self) {
-        self.pipes.on = false;
+        (self.pipes.on, self.items.on) = (false, false);
     }
 
     fn ask_pipes(&self, job: PipeJob) {

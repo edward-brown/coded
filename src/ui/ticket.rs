@@ -113,6 +113,16 @@ fn lines(app: &App, t: &Ticket) -> Vec<Line> {
         _ if app.prs.remote.is_some() && app.prs.list.is_none() => step(later, "PR", "checking Azure DevOps", none()),
         _ => step(later, "PR", "none open", none()),
     });
+    if let Some(i) = app.items.for_ticket(&t.id) {
+        let over = stage == Some(Stage::Merged);
+        let (glyph, colour) = items::mark(&i.status);
+        let who = if i.yours { "with you".into() } else { i.who.as_ref().map_or("with nobody".into(), |w| format!("with {}", w.name)) };
+        let mut l = step(if over { now } else { (colour, glyph) }, "Ticket", &format!("{}, {who}", i.status.name), none());
+        if over {
+            l.right = (fg(AMBER), "merged, so t closes it".into());
+        }
+        out.push(l);
+    }
     if let Some(p) = phases.get(t.at) {
         if !p.done() && !p.tasks.is_empty() {
             let n = p.tasks.iter().filter(|t| t.0).count();
@@ -162,7 +172,8 @@ fn lines(app: &App, t: &Ticket) -> Vec<Line> {
 pub fn draw(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     let Some(t) = &app.ticket else { return };
     let about = app.sessions.iter().filter(|s| s.ticket == t.id && !s.about.is_empty());
-    let about = about.max_by_key(|s| s.kind.is_some()).map_or(String::new(), |s| s.about.clone());
+    let titled = || app.items.for_ticket(&t.id).map_or(String::new(), |i| i.title.clone());
+    let about = about.max_by_key(|s| s.kind.is_some()).map_or_else(titled, |s| s.about.clone());
     let x = put(buf, title, 0, 0, &format!("{} ", t.id), fg(DIM));
     let x = put(buf, title, x, 0, &about, fg(WHITE).add_modifier(Modifier::BOLD));
     let folder = app.work.get(&t.id).and_then(|w| w.folder.file_name()).map_or(String::new(), |f| format!("{}/{}", set::get().text(Id::Folder), f.to_string_lossy()));

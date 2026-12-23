@@ -40,6 +40,7 @@ impl App {
             return self.say("This session isn't on a ticket.");
         };
         self.fetch_prs_for_ticket();
+        self.want_items();
         let next = self.next_step(&ticket);
         if let Some(id) = next.unset {
             return self.say(format!("There's no command for a ticket that's {}. Settings has it, under Next steps.", id.spec().label));
@@ -62,7 +63,8 @@ impl App {
         let phases = work.and_then(|w| w.plan.as_ref()).map_or(&[][..], |p| &p.phases);
         let sessions = self.ticket_sessions(ticket);
         let session = |k: Kind| sessions.iter().find(|s| s.kind == Some(k) && !s.archived).copied();
-        let about = sessions.iter().filter(|s| !s.about.is_empty()).max_by_key(|s| s.kind.is_some()).map_or(ticket, |s| &s.about);
+        let titled = self.items.for_ticket(ticket).map_or(ticket, |i| i.title.as_str());
+        let about = sessions.iter().filter(|s| !s.about.is_empty()).max_by_key(|s| s.kind.is_some()).map_or(titled, |s| &s.about);
         let stage = self.stage(ticket);
         let mut notes = Vec::new();
         let s = set::get();

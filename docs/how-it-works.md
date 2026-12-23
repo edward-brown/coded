@@ -7,8 +7,10 @@ What coded reads, what it writes, and how the code is laid out.
 - coded reads your repository with git queries. It only changes it to remove worktrees you pick, and to
   fetch and check out pull requests. Everything else comes from `claude`.
 - Pull requests come from `az repos pr`, and their comments from `az devops invoke`, which it only uses
-  to read. coded itself only writes two things to Azure DevOps:
-  your vote, and your answer to an approval. Both wait for you to confirm.
+  to read. coded itself only writes three things to Azure DevOps:
+  your vote, your answer to an approval, and changes you make to a ticket. They all wait for you to confirm.
+- Tickets come from `az boards`, and are changed with `az boards work-item update`. Their comments and the project's
+  statuses come from `az rest`, which is only used to read them.
 - Pipelines come from `az pipelines`, and their stages, logs and approvals from `az rest`. Answering an
   approval uses `az rest` too, as `az` has no command for it.
 - `claude agents --json` says which sessions are running and what they're doing.
@@ -21,7 +23,7 @@ What coded reads, what it writes, and how the code is laid out.
   the same session file.
 - Claude Code locks the worktrees it makes and leaves the lock when a session ends. coded only
   ignores such a lock once that session's process has gone.
-- Pane sizes, which changes you've seen, which pull request commits you've looked at and what your files looked
+- Pane sizes, which changes you've seen, which board you're showing, which pull request commits you've looked at and what your files looked
   like at your last reply are kept in `~/.local/state/coded`.
 - Your settings are in `~/.config/coded/settings.toml`. A repository's are in its `.coded.toml`, which coded only writes
   when you choose to save there. What you've agreed to run from one is kept in `~/.local/state/coded`.
@@ -49,6 +51,8 @@ What coded reads, what it writes, and how the code is laid out.
 | `src/question.rs` | spotting when Claude ends on a question |
 | `src/since.rs`, `src/app/replies.rs` | what has changed since you replied |
 | `src/review.rs` | the list of changes, what you've seen and comments |
+| `src/items.rs` | tickets from Azure DevOps, and changing them |
+| `src/app/items.rs`, `src/ui/items.rs` | the tickets tab: keys, searching and drawing |
 | `src/prs.rs` | pull requests from Azure DevOps |
 | `src/app/prs.rs`, `src/ui/prs.rs` | keys and drawing for pull requests |
 | `src/app/any.rs`, `src/ui/any.rs` | the anything menu |

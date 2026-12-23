@@ -153,10 +153,11 @@
 <path d="M1217.2 47.5H1225.6" stroke="#343944" stroke-width="1"/>
 <rect x="1057.6" y="58.0" width="42.0" height="21.5" fill="#2f3641"/>
 <text x="24.4" y="73.0" fill="#a3a9b5" textLength="67.2">Sessions</text>
-<text x="108.4" y="73.0" fill="#a3a9b5" textLength="25.2">PRs</text>
-<text x="142.0" y="73.0" fill="#a3a9b5" textLength="8.4">6</text>
-<text x="167.2" y="73.0" fill="#ffffff" font-weight="bold" text-decoration="underline" textLength="75.6">Pipelines</text>
-<text x="251.2" y="73.0" fill="#f2b866" textLength="8.4">2</text>
+<text x="108.4" y="73.0" fill="#a3a9b5" textLength="58.8">Tickets</text>
+<text x="184.0" y="73.0" fill="#a3a9b5" textLength="25.2">PRs</text>
+<text x="217.6" y="73.0" fill="#a3a9b5" textLength="8.4">6</text>
+<text x="242.8" y="73.0" fill="#ffffff" font-weight="bold" text-decoration="underline" textLength="75.6">Pipelines</text>
+<text x="326.8" y="73.0" fill="#f2b866" textLength="8.4">2</text>
 <path d="M381.4 58.0V79.0" stroke="#343944" stroke-width="1"/>
 <text x="394.0" y="73.0" fill="#ffffff" font-weight="bold" textLength="84.0">20261217.1</text>
 <text x="494.8" y="73.0" fill="#ff9d94" textLength="50.4">failed</text>

@@ -4,6 +4,24 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.21.0 - 2026-12-23
+
+### Added
+
+- Tickets from Azure DevOps, on Ctrl-G `T`. See yours, what nobody has taken and what other people are on, search
+  them, show one board at a time, and read a ticket with its links and discussion.
+- `s` on a ticket marks it as yours and being worked on, and starts a session for it. You can also change its status,
+  give it to someone, move it to another board or comment. If someone changes it first, coded stops and tells you.
+- The new session form finds tickets by words from their titles, and can mark one as yours as it starts.
+- A ticket's page shows its status in Azure DevOps, and offers to close it once it's merged.
+- The anything menu finds tickets.
+- A setting for which board starting work moves a ticket to.
+
+### Fixed
+
+- With several tabs on the left, the count of sessions asking you something is shortened rather than left out.
+- When `az` itself breaks, coded says what went wrong rather than that something did.
+
 ## 0.20.0 - 2026-12-23
 
 ### Added

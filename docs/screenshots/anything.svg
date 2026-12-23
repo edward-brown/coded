@@ -149,13 +149,13 @@
 <path d="M1208.8 47.5H1217.2" stroke="#343944" stroke-width="1"/>
 <path d="M1217.2 47.5H1225.6" stroke="#343944" stroke-width="1"/>
 <text x="24.4" y="73.0" fill="#ffffff" font-weight="bold" text-decoration="underline" textLength="67.2">Sessions</text>
-<text x="108.4" y="73.0" fill="#a3a9b5" textLength="25.2">PRs</text>
-<text x="142.0" y="73.0" fill="#a3a9b5" textLength="8.4">6</text>
-<text x="167.2" y="73.0" fill="#a3a9b5" textLength="75.6">Pipelines</text>
-<text x="251.2" y="73.0" fill="#f2b866" textLength="8.4">2</text>
-<text x="284.8" y="73.0" fill="#f2b866" textLength="8.4">?</text>
-<text x="301.6" y="73.0" fill="#f2b866" textLength="8.4">1</text>
-<text x="318.4" y="73.0" fill="#f2b866" textLength="50.4">asking</text>
+<text x="108.4" y="73.0" fill="#a3a9b5" textLength="58.8">Tickets</text>
+<text x="184.0" y="73.0" fill="#a3a9b5" textLength="25.2">PRs</text>
+<text x="217.6" y="73.0" fill="#a3a9b5" textLength="8.4">6</text>
+<text x="242.8" y="73.0" fill="#a3a9b5" textLength="75.6">Pipelines</text>
+<text x="326.8" y="73.0" fill="#f2b866" textLength="8.4">2</text>
+<text x="343.6" y="73.0" fill="#f2b866" textLength="8.4">?</text>
+<text x="360.4" y="73.0" fill="#f2b866" textLength="8.4">1</text>
 <path d="M381.4 58.0V79.0" stroke="#343944" stroke-width="1"/>
 <text x="394.0" y="73.0" fill="#ff9fb2" font-weight="bold" textLength="25.2">214</text>
 <text x="427.6" y="73.0" fill="#ff9fb2" font-weight="bold" textLength="8.4">-</text>
@@ -319,12 +319,13 @@
 <path d="M188.2 142.0V163.0" stroke="#5b6270" stroke-width="1"/>
 <text x="209.2" y="157.0" fill="#ffffff" font-weight="bold" textLength="25.2">All</text>
 <text x="259.6" y="157.0" fill="#a3a9b5" textLength="67.2">Sessions</text>
-<text x="352.0" y="157.0" fill="#a3a9b5" textLength="25.2">PRs</text>
-<text x="402.4" y="157.0" fill="#a3a9b5" textLength="75.6">Pipelines</text>
-<text x="503.2" y="157.0" fill="#a3a9b5" textLength="42.0">Files</text>
-<text x="570.4" y="157.0" fill="#a3a9b5" textLength="33.6">Text</text>
-<text x="629.2" y="157.0" fill="#a3a9b5" textLength="58.8">Actions</text>
-<text x="713.2" y="157.0" fill="#a3a9b5" textLength="67.2">Settings</text>
+<text x="352.0" y="157.0" fill="#a3a9b5" textLength="58.8">Tickets</text>
+<text x="436.0" y="157.0" fill="#a3a9b5" textLength="25.2">PRs</text>
+<text x="486.4" y="157.0" fill="#a3a9b5" textLength="75.6">Pipelines</text>
+<text x="587.2" y="157.0" fill="#a3a9b5" textLength="42.0">Files</text>
+<text x="654.4" y="157.0" fill="#a3a9b5" textLength="33.6">Text</text>
+<text x="713.2" y="157.0" fill="#a3a9b5" textLength="58.8">Actions</text>
+<text x="797.2" y="157.0" fill="#a3a9b5" textLength="67.2">Settings</text>
 <path d="M1053.4 142.0V163.0" stroke="#5b6270" stroke-width="1"/>
 <rect x="184.0" y="163.0" width="873.6" height="21.5" fill="#252932"/>
 <text x="24.4" y="178.0" fill="#8f96a3" textLength="8.4">▾</text>
@@ -643,15 +644,14 @@
 <text x="646.0" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">N</text>
 <text x="662.8" y="766.0" fill="#b9bec9" textLength="33.6">next</text>
 <text x="704.8" y="766.0" fill="#b9bec9" textLength="33.6">step</text>
-<text x="755.2" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">e</text>
-<text x="772.0" y="766.0" fill="#b9bec9" textLength="42.0">files</text>
-<text x="830.8" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
-<text x="847.6" y="766.0" fill="#b9bec9" textLength="58.8">changes</text>
-<text x="923.2" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">r</text>
-<text x="940.0" y="766.0" fill="#b9bec9" textLength="33.6">pull</text>
-<text x="982.0" y="766.0" fill="#b9bec9" textLength="67.2">requests</text>
-<text x="1066.0" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">?</text>
-<text x="1082.8" y="766.0" fill="#b9bec9" textLength="25.2">all</text>
-<text x="1116.4" y="766.0" fill="#b9bec9" textLength="33.6">keys</text>
+<text x="755.2" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">T</text>
+<text x="772.0" y="766.0" fill="#b9bec9" textLength="58.8">tickets</text>
+<text x="847.6" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">e</text>
+<text x="864.4" y="766.0" fill="#b9bec9" textLength="42.0">files</text>
+<text x="923.2" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
+<text x="940.0" y="766.0" fill="#b9bec9" textLength="58.8">changes</text>
+<text x="1015.6" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">?</text>
+<text x="1032.4" y="766.0" fill="#b9bec9" textLength="25.2">all</text>
+<text x="1066.0" y="766.0" fill="#b9bec9" textLength="33.6">keys</text>
 <rect x="234.4" y="100.0" width="8.4" height="21.0" fill="#d8dbe2"/>
 </svg>

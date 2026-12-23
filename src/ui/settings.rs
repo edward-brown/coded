@@ -463,14 +463,29 @@ fn preview(app: &App, s: &Settings, row: SettingRow) -> Vec<Spans> {
             out.extend([dim(at), gap(), vec![(bold(), "Enter".into()), (fg(DIM), " start   ".into()), (bold(), "e".into()), (fg(DIM), " edit   ".into()), (bold(), "Esc".into()), (fg(DIM), " cancel".into())]]);
             out
         }
-        Id::Azure if on => vec![vec![(bold(), "Sessions".into()), (fg(DIM), "  PRs 3  Pipelines ".into()), (fg(AMBER), "1".into())], gap(), dim("They only show if this repository is in"), dim("Azure DevOps.")],
-        Id::Azure => vec![dim("Sessions"), gap(), dim("No tabs, and coded never runs az.")],
+        Id::Azure if on => vec![vec![(bold(), "Sessions".into()), (fg(DIM), "  Tickets  PRs 3  Pipelines ".into()), (fg(AMBER), "1".into())], gap(), dim("They only show if this repository is in"), dim("Azure DevOps.")],
+        Id::Azure => vec![dim("Sessions"), gap(), dim("Sessions is the only tab, and coded never runs az.")],
         Id::Review => {
             let runs = crate::app::review_command(412);
             if runs.is_empty() { vec![dim("r opens a session that's told nothing.")] } else { vec![dim("r on pull request 412 runs"), say(fg(TEAL), runs), gap(), dim("in its own worktree.")] }
         }
         Id::Approvals if on => notice("Production", "Run 2026.12.4 needs your approval"),
         Id::Approvals => vec![dim("Nothing pops up. The tab still counts them."), vec![(fg(DIM), "Pipelines ".into()), (fg(AMBER), "1".into())]],
+        Id::StartBoard => {
+            let known = app.items.board_names();
+            let name = |b: &String| crate::items::board_name(b, &known);
+            let to = known.iter().find(|b| **b == v || crate::app::is_board(b, &v)).map(name);
+            let mut out = vec![say(bold(), "Start work on 219 Refund emails"), vec![(fg(DIM), "With    nobody  →  ".into()), (fg(TEAL), "you".into())], vec![(fg(DIM), "Status  New     →  ".into()), (fg(BLUE), "Active".into())]];
+            if v.is_empty() {
+                out.push(dim("Its board stays as it is."));
+            } else {
+                out.push(vec![(fg(DIM), "Board   Later   →  ".into()), (fg(TEXT), to.clone().unwrap_or(v.clone()))]);
+                if !known.is_empty() && to.is_none() {
+                    out.extend([gap(), say(fg(AMBER), "This project has no board called that.")]);
+                }
+            }
+            out
+        }
         Id::DiffColours => {
             let ((plus, added), (minus, removed)) = change_colours();
             let line = |sign: &str, c: Color, bg: Color, t: &str| vec![(fg(c).bg(bg), format!("{sign} ")), (fg(TEXT).bg(bg), format!("{t:<42}"))];

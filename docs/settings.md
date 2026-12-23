@@ -117,6 +117,7 @@ A colour is purple, cyan, pink, yellow, lime, violet, sand or grey, or your own 
 | `research` | Research file | text | `research.md` |
 | `phase_word` | A phase is called | text | `Phase` |
 | `approved_word` | Signed off when Status says | text | `Approved` |
+| `start_work_board` | Starting work moves it to | text | nothing, so it stays where it is |
 
 **Next steps**, under `[next]`:
 
@@ -127,7 +128,7 @@ A colour is purple, cyan, pink, yellow, lime, violet, sand or grey, or your own 
 | `phase` | when a ticket is between phases | text | `Phase {done} looks good. Start phase {next}` |
 | `pull_request` | when a ticket is built | text | `/cs-pr` |
 
-**PRs and pipelines**, under `[pull_requests]`:
+**Azure DevOps**, under `[pull_requests]`:
 
 | Name | On the page | Can be | Unless you change it |
 | --- | --- | --- | --- |

@@ -5,6 +5,7 @@ mod comment;
 mod diff;
 mod files;
 mod follow;
+mod items;
 mod markdown;
 mod naming;
 mod paths;
@@ -144,6 +145,7 @@ fn main_loop(
     app.load_seen();
     app.load_replies();
     app.load_looked();
+    app.load_boards();
     app.greet_settings();
     if no_shift {
         app.say(format!("This terminal doesn't report Shift on its own. {} Space opens the anything menu.", settings::prefix()));

@@ -8,6 +8,7 @@ use ratatui::crossterm::event::ModifierKeyCode;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sort {
     Session,
+    Ticket,
     Pr,
     Pipeline,
     File,
@@ -22,6 +23,7 @@ impl Sort {
     pub fn name(self) -> &'static str {
         match self {
             Sort::Session => "Session",
+            Sort::Ticket => "Ticket",
             Sort::Pr => "PR",
             Sort::Pipeline => "Pipeline",
             Sort::File => "File",
@@ -34,9 +36,10 @@ impl Sort {
 }
 
 /// The tabs along the top. The first shows everything.
-pub const FILTERS: [(&str, &[Sort]); 8] = [
+pub const FILTERS: [(&str, &[Sort]); 9] = [
     ("All", &[]),
     ("Sessions", &[Sort::Session]),
+    ("Tickets", &[Sort::Ticket]),
     ("PRs", &[Sort::Pr]),
     ("Pipelines", &[Sort::Pipeline]),
     ("Files", &[Sort::File]),
@@ -48,6 +51,7 @@ pub const FILTERS: [(&str, &[Sort]); 8] = [
 #[derive(Clone, Debug, PartialEq)]
 pub enum Go {
     Session(String),
+    Item(u64),
     Pr(u64),
     Pipeline(u64),
     File(String),
@@ -63,6 +67,7 @@ pub enum Go {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tab {
     Sessions,
+    Tickets,
     Prs,
     Pipelines,
     Files,
@@ -117,6 +122,9 @@ impl App {
             }
             if self.pipes.list.is_none() {
                 self.refresh_pipes();
+            }
+            if self.items.list.is_none() {
+                self.refresh_items();
             }
         }
         self.find_anything();
@@ -180,6 +188,7 @@ impl App {
         for (sort, all) in [
             (Sort::Tab, self.any_tabs()),
             (Sort::Session, self.any_sessions()),
+            (Sort::Ticket, self.any_items()),
             (Sort::Pr, self.any_prs()),
             (Sort::Pipeline, self.any_pipelines()),
             (Sort::Action, self.any_actions()),
@@ -240,6 +249,24 @@ impl App {
         all.into_iter().map(found).collect()
     }
 
+    fn any_items(&self) -> Vec<Found> {
+        let found = |i: &crate::items::Item| {
+            let who = match &i.who {
+                _ if i.yours => "yours",
+                Some(p) => p.name.split_whitespace().next().unwrap_or(""),
+                None => "nobody",
+            };
+            Found {
+                sort: Sort::Ticket,
+                name: format!("{} {}", i.id, i.title),
+                place: format!("{}, {who}", i.status.name),
+                also: format!("{} {}", i.kind, i.who.as_ref().map_or("", |p| &p.name)),
+                go: Go::Item(i.id),
+            }
+        };
+        self.items.list.iter().flatten().map(found).collect()
+    }
+
     fn any_prs(&self) -> Vec<Found> {
         let found = |p: &crate::prs::Pr| {
             let first = p.author.split_whitespace().next().unwrap_or("");
@@ -279,12 +306,14 @@ impl App {
     fn any_tabs(&self) -> Vec<Found> {
         let azure = self.prs.remote.is_some();
         let on = match (self.pipes.on, self.prs.on) {
+            _ if self.items.on => Tab::Tickets,
             (true, _) => Tab::Pipelines,
             (_, true) => Tab::Prs,
             _ => Tab::Sessions,
         };
         let all = [
             (Tab::Sessions, "Sessions", "claude"),
+            (Tab::Tickets, "Tickets", "work items backlog board stories bugs azure"),
             (Tab::Prs, "PRs", "pull requests reviews"),
             (Tab::Pipelines, "Pipelines", "runs builds deploys approvals azure"),
             (Tab::Changes, "Changes", "diff review"),
@@ -292,7 +321,7 @@ impl App {
             (Tab::Chat, "Chat", "claude terminal conversation"),
         ];
         let there = |t: Tab| match t {
-            Tab::Prs | Tab::Pipelines => azure,
+            Tab::Tickets | Tab::Prs | Tab::Pipelines => azure,
             _ => true,
         };
         let found = |(t, name, also): (Tab, &str, &str)| Found {
@@ -408,6 +437,10 @@ impl App {
                 self.show_prs();
                 self.select_pr(Some(id));
             }
+            Go::Item(id) => {
+                self.hide_side = false;
+                self.show_item(id);
+            }
             Go::Pipeline(id) => {
                 self.show_pipes();
                 self.select_pipeline(id);
@@ -428,6 +461,7 @@ impl App {
                 self.leave_pipes();
                 self.leave_prs();
             }
+            Go::Tab(Tab::Tickets) => self.show_items(),
             Go::Tab(Tab::Prs) => {
                 self.hide_side = false;
                 self.leave_pipes();

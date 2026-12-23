@@ -156,6 +156,7 @@ impl App {
         if !get().on(Id::Azure) {
             self.leave_pipes();
             self.leave_prs();
+            self.forget_items();
             (self.prs.remote, self.prs.jobs, self.pipes.jobs) = (None, None, None);
             (self.prs.list, self.prs.asked, self.pipes.asked) = (None, None, None);
             return;

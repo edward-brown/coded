@@ -132,7 +132,7 @@ impl Remote {
     }
 }
 
-fn get(r: &Remote, path: &str) -> Result<Value> {
+pub fn get(r: &Remote, path: &str) -> Result<Value> {
     // Without the header, logs come back as plain text, which az can't pass on.
     az(&["rest", "--method", "get", "--url", &r.api(path), "--resource", AZURE_DEVOPS, "--headers", "Accept=application/json"])
 }

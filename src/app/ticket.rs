@@ -14,7 +14,7 @@ pub struct Ticket {
 impl App {
     /// A ticket's page is in the main pane.
     pub fn on_ticket(&self) -> bool {
-        self.ticket.is_some() && !self.prs.on && !self.pipes.on && self.file.is_none() && !self.reviewing
+        self.ticket.is_some() && !self.prs.on && !self.pipes.on && !self.items.on && self.file.is_none() && !self.reviewing
     }
 
     pub fn stage(&self, ticket: &str) -> Option<Stage> {
@@ -51,6 +51,7 @@ impl App {
         });
         self.ticket = Some(Ticket { id, at, scroll: 0, follow: true });
         self.fetch_prs_for_ticket();
+        self.want_items();
     }
 
     pub(super) fn fetch_prs_for_ticket(&mut self) {
@@ -111,6 +112,14 @@ impl App {
             }
             KeyCode::Char('p') => self.open_plan(),
             KeyCode::Char('N') => self.show_next(),
+            KeyCode::Char('t') => {
+                let Some(id) = self.ticket.as_ref().map(|t| t.id.clone()) else { return };
+                match self.items.for_ticket(&id).cloned() {
+                    // Once it's merged, closing it is what's left.
+                    Some(i) => self.edit_status(i, (self.stage(&id) == Some(Stage::Merged)).then_some(Category::Closed)),
+                    None => self.say("It isn't an open ticket in Azure DevOps."),
+                }
+            }
             KeyCode::Char('/') => self.command(k),
             KeyCode::Char('d') => self.show_changes_tab(),
             KeyCode::Tab => self.focus = Focus::Files,
