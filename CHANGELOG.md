@@ -4,6 +4,15 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.22.0 - 2026-12-23
+
+### Added
+
+- Each chat has a terminal of its own, on Ctrl-G `` ` ``, in the chat's worktree. It keeps going while you're elsewhere.
+- Drag over lines in a terminal and press Enter to put them in Claude's prompt.
+- `$` beside a session means something is running in its terminal. Quitting asks first if anything is.
+- Clicking a path written as `RefundService.cs(24,17)`, as .NET does, opens it at that line.
+
 ## 0.21.1 - 2026-12-23
 
 ### Changed

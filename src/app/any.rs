@@ -339,6 +339,7 @@ impl App {
             ("New session".to_string(), "start claude ticket worktree", Go::Command('n')),
             ("How far this ticket has got".into(), "ticket plan phases progress status", Go::Command('i')),
             ("This ticket's next step".into(), "plan build implement phase pull request", Go::Command('N')),
+            (if self.on_shell() { "Back to the chat" } else { "This chat's terminal" }.into(), "shell console command run zsh", Go::Command('`')),
             ("Search old chats".into(), "sessions history said conversation", Go::Command('s')),
             ("Find text in files".into(), "search grep", Go::Command('f')),
             ("Show files from another worktree".into(), "switch branch", Go::Command('w')),

@@ -150,6 +150,7 @@
 <path d="M1208.8 47.5H1217.2" stroke="#343944" stroke-width="1"/>
 <path d="M1217.2 47.5H1225.6" stroke="#343944" stroke-width="1"/>
 <rect x="150.4" y="58.0" width="940.8" height="21.5" fill="#252932"/>
+<rect x="1091.2" y="58.0" width="42.0" height="21.5" fill="#2f3641"/>
 <text x="24.4" y="73.0" fill="#a3a9b5" textLength="67.2">Sessions</text>
 <path d="M154.6 58.0V79.0" stroke="#5b6270" stroke-width="1"/>
 <text x="167.2" y="73.0" fill="#ffffff" textLength="33.6">keep</text>
@@ -158,6 +159,8 @@
 <text x="990.4" y="73.0" fill="#8f96a3" textLength="8.4">3</text>
 <text x="1007.2" y="73.0" fill="#8f96a3" textLength="67.2">sessions</text>
 <path d="M1087.0 58.0V79.0" stroke="#5b6270" stroke-width="1"/>
+<text x="1091.2" y="73.0" fill="#ffffff" font-weight="bold" textLength="33.6">Chat</text>
+<text x="1141.6" y="73.0" fill="#a3a9b5" textLength="67.2">Terminal</text>
 <rect x="150.4" y="79.0" width="940.8" height="21.5" fill="#252932"/>
 <text x="24.4" y="94.0" fill="#8f96a3" textLength="75.6">Happening</text>
 <text x="108.4" y="94.0" fill="#8f96a3" textLength="25.2">now</text>
@@ -719,20 +722,22 @@
 <text x="419.2" y="766.0" fill="#b9bec9" textLength="58.8">session</text>
 <text x="494.8" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">c</text>
 <text x="511.6" y="766.0" fill="#b9bec9" textLength="33.6">chat</text>
-<text x="562.0" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">i</text>
-<text x="578.8" y="766.0" fill="#b9bec9" textLength="50.4">ticket</text>
-<text x="646.0" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">N</text>
-<text x="662.8" y="766.0" fill="#b9bec9" textLength="33.6">next</text>
-<text x="704.8" y="766.0" fill="#b9bec9" textLength="33.6">step</text>
-<text x="755.2" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">e</text>
-<text x="772.0" y="766.0" fill="#b9bec9" textLength="42.0">files</text>
-<text x="830.8" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
-<text x="847.6" y="766.0" fill="#b9bec9" textLength="58.8">changes</text>
-<text x="923.2" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">/</text>
-<text x="940.0" y="766.0" fill="#b9bec9" textLength="33.6">find</text>
-<text x="982.0" y="766.0" fill="#b9bec9" textLength="33.6">file</text>
-<text x="1032.4" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">?</text>
-<text x="1049.2" y="766.0" fill="#b9bec9" textLength="25.2">all</text>
-<text x="1082.8" y="766.0" fill="#b9bec9" textLength="33.6">keys</text>
+<text x="562.0" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">`</text>
+<text x="578.8" y="766.0" fill="#b9bec9" textLength="67.2">terminal</text>
+<text x="662.8" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">i</text>
+<text x="679.6" y="766.0" fill="#b9bec9" textLength="50.4">ticket</text>
+<text x="746.8" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">N</text>
+<text x="763.6" y="766.0" fill="#b9bec9" textLength="33.6">next</text>
+<text x="805.6" y="766.0" fill="#b9bec9" textLength="33.6">step</text>
+<text x="856.0" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">e</text>
+<text x="872.8" y="766.0" fill="#b9bec9" textLength="42.0">files</text>
+<text x="931.6" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">d</text>
+<text x="948.4" y="766.0" fill="#b9bec9" textLength="58.8">changes</text>
+<text x="1024.0" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">/</text>
+<text x="1040.8" y="766.0" fill="#b9bec9" textLength="33.6">find</text>
+<text x="1082.8" y="766.0" fill="#b9bec9" textLength="33.6">file</text>
+<text x="1133.2" y="766.0" fill="#ffffff" font-weight="bold" textLength="8.4">?</text>
+<text x="1150.0" y="766.0" fill="#b9bec9" textLength="25.2">all</text>
+<text x="1183.6" y="766.0" fill="#b9bec9" textLength="33.6">keys</text>
 <rect x="284.8" y="58.0" width="8.4" height="21.0" fill="#d8dbe2"/>
 </svg>

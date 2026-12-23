@@ -27,7 +27,8 @@ What coded reads, what it writes, and how the code is laid out.
   like at your last reply are kept in `~/.local/state/coded`.
 - Your settings are in `~/.config/coded/settings.toml`. A repository's are in its `.coded.toml`, which coded only writes
   when you choose to save there. What you've agreed to run from one is kept in `~/.local/state/coded`.
-- Quitting coded ends the sessions it opened. They can be resumed next time.
+- Quitting coded ends the sessions it opened, which can be resumed next time, and the terminals, which can't.
+- A chat's terminal runs `$SHELL`. `ps` says what's running in it.
 
 ## Working on it
 
@@ -41,7 +42,8 @@ What coded reads, what it writes, and how the code is laid out.
 | `src/naming.rs` | names, tickets and types from commands |
 | `src/settings.rs` | the settings, their files and what a repository may set |
 | `src/app/settings.rs`, `src/ui/settings.rs` | the settings page and its preview |
-| `src/term.rs` | running `claude` in the main pane |
+| `src/term.rs` | running `claude` or a shell in the main pane |
+| `src/app/shell.rs` | each chat's own terminal |
 | `src/files.rs` | file explorer |
 | `src/viewer.rs` | file viewer |
 | `src/markdown.rs` | Markdown preview |

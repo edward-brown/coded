@@ -86,6 +86,13 @@ lines were and what they are now.
 
 ![A sent comment whose line has changed since, one still waiting, and one finished with](docs/screenshots/follow-up.svg)
 
+### Run things yourself
+
+Each chat has a terminal of its own in the same worktree. Pick out an error, and it goes in Claude's prompt.
+[More about terminals](docs/guide.md#your-own-terminal)
+
+![A server running in a chat's terminal, with the lines about an error picked](docs/screenshots/terminal.svg)
+
 ### Keep track of the ticket
 
 If you plan work in phases, coded reads the plan and shows how far it has got. <kbd>N</kbd> works out what comes
@@ -113,7 +120,8 @@ pipeline and approve its stages.
   skills. <kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>,</kbd> opens [the settings](docs/settings.md), where you can change them to yours or
   turn them off.
 - **Tickets, pull requests and pipelines are Azure DevOps only.** They don't show up for other repositories.
-- **Quitting ends the sessions it opened.** You can pick them up again next time.
+- **Quitting ends the sessions it opened.** You can pick them up again next time, but not what's running in their
+  terminals.
 - **It relies on some undocumented files.** Claude Code's session files can change, so names or worktrees may go
   wrong after an update until coded catches up.
 - **coded itself never commits, pushes or deletes a branch.** Claude can, as usual, when you let it.

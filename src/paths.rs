@@ -15,7 +15,14 @@ pub fn at(row: &[char], x: usize) -> Option<Target> {
     }
     let start = row[..x].iter().rposition(|c| !part(*c)).map_or(0, |i| i + 1);
     let end = row[x..].iter().position(|c| !part(*c)).map_or(row.len(), |i| x + i);
-    parse(&row[start..end].iter().collect::<String>())
+    let mut t = parse(&row[start..end].iter().collect::<String>())?;
+    // Compilers for .NET write "a.cs(24,17)".
+    if t.line.is_none() && row.get(end) == Some(&'(') && !is_web(&t.text) {
+        let digits: String = row[end + 1..].iter().take_while(|c| c.is_ascii_digit()).collect();
+        let more = row.get(end + 1 + digits.len());
+        t.line = digits.parse().ok().filter(|n| *n > 0 && matches!(more, Some(',' | ')')));
+    }
+    Some(t)
 }
 
 /// Reads "src/a.cs:12", "a.cs:12:5", "a.cs:12-15", "a.md#L12" and plain paths.
@@ -114,6 +121,8 @@ mod tests {
     fn finds_the_path_under_the_mouse() {
         let row: Vec<char> = "  Edited (src/a.cs:3), then b".chars().collect();
         assert_eq!(at(&row, 12), Some(Target { text: "src/a.cs".into(), line: Some(3) }));
+        let built: Vec<char> = "src/a.cs(24,17): error".chars().collect();
+        assert_eq!(at(&built, 5), Some(Target { text: "src/a.cs".into(), line: Some(24) }));
         assert_eq!(at(&row, 0), None);
         assert_eq!(at(&row, 4), None);
     }

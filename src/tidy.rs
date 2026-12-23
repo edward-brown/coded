@@ -35,7 +35,7 @@ pub fn look(worktrees: &[Worktree], in_use: &[PathBuf]) -> Vec<Candidate> {
                 let in_use = in_use.contains(&w.path);
                 s.spawn(move || {
                     let state = if in_use {
-                        State::Keep("a session is open in it".into())
+                        State::Keep("a session or terminal is open in it".into())
                     } else {
                         state(&w.path)
                     };
@@ -79,7 +79,7 @@ fn lock(dir: &Path) -> Lock {
     }
     match Command::new("ps").args(["-p", &pid]).output() {
         Ok(o) if !o.status.success() => Lock::LeftByClaude,
-        _ => Lock::Held("a session is open in it".into()),
+        _ => Lock::Held("a session or terminal is open in it".into()),
     }
 }
 
@@ -225,9 +225,9 @@ mod tests {
         assert_eq!(state("ahead"), State::Unmerged(1));
         assert_eq!(state("loose"), State::Keep("1 commit on no branch".into()));
         assert_eq!(state("dirty"), State::Keep("1 uncommitted file".into()));
-        assert_eq!(state("busy"), State::Keep("a session is open in it".into()));
+        assert_eq!(state("busy"), State::Keep("a session or terminal is open in it".into()));
         assert_eq!(state("locked"), State::Keep("locked".into()));
-        assert_eq!(state("claude-open"), State::Keep("a session is open in it".into()));
+        assert_eq!(state("claude-open"), State::Keep("a session or terminal is open in it".into()));
         assert_eq!(state("claude-done"), State::Merged);
 
         let (gone, problems) = remove(&root, &["squashed", "ahead", "claude-done", "dirty"].map(|n| dir.join(n)));

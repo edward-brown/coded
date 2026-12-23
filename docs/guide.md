@@ -8,6 +8,7 @@ pipelines, see [Azure DevOps](azure-devops.md). For what you can change, see [Se
 - [The session list](#the-session-list)
 - [What the marks mean](#what-the-marks-mean)
 - [Starting a session](#starting-a-session)
+- [Your own terminal](#your-own-terminal)
 - [Alerts](#alerts)
 - [The anything menu](#the-anything-menu)
 - [Searching old chats](#searching-old-chats)
@@ -28,6 +29,7 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | `x` | open every ticket, or close them all |
 | `n` | new session |
 | `c` | back to the chat |
+| `` ` `` | this chat's [terminal](#your-own-terminal), and back |
 | `i` | how far this session's ticket has got |
 | `N` | this ticket's next step |
 | `e` | the Files tab (arrows, Enter) |
@@ -88,6 +90,7 @@ leaves them out, or you can turn it off in the settings.
 
 ![A session that stopped on "Shall I start phase 3?", listed between one that's stuck and one that's working](screenshots/question.svg)
 
+- `$` means something is running in the session's [terminal](#your-own-terminal).
 - `▸` and `▾` open and close a ticket. The number beside a closed one is how many sessions it holds.
 - `new` and `edited` files, and the green bars, compare the worktree with the commit where it
   branched from the main branch. Uncommitted work is included.
@@ -102,6 +105,26 @@ Pick a [session type](settings.md#session-types), type the ticket's number, or w
   changes that.
 - The description names the session and its worktree. It's filled in for you if the ticket has a
   folder in `docs/work`.
+
+## Your own terminal
+
+Each chat has a terminal of its own, for running tests or keeping a server going. Press Ctrl-G `` ` ``, or click
+**Terminal** at the top, and do the same to go back to the chat.
+
+![A server running in a chat's terminal, with the lines about an error picked to give to Claude](screenshots/terminal.svg)
+
+- It's your usual shell, opened in the chat's worktree. Claude can't see it.
+- It keeps going while you're in the chat or another session. `$` beside a session means something is running in its
+  terminal.
+- Drag over some lines and press Enter to put them in Claude's prompt. Add your question, then send it.
+- Click a path such as `RefundService.cs:24` to open it at that line. Esc comes back.
+- The mouse wheel, or Shift with Page Up and Page Down, goes back through what has scrolled away.
+- Changing session always shows the chat, so you don't type a message to Claude into a shell.
+- `exit` closes it. Quitting coded closes them all, and asks first if anything is running.
+- A worktree with a terminal open in it can't be tidied away.
+
+It opens where the chat's files are at the time. If Claude moves to a new worktree afterwards, the terminal stays
+where it was, and the top of it says so.
 
 ## Alerts
 

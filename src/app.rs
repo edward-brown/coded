@@ -8,6 +8,7 @@ mod pipes;
 mod prs;
 mod replies;
 mod settings;
+mod shell;
 mod ticket;
 
 use crate::files::Tree;
@@ -49,6 +50,7 @@ pub use chats::Chats;
 pub use items::{Board, BoardPick, Edit, ItemDialog, ItemNews, Items, ListRow, is_board};
 pub use next::{Act, Next};
 use outbox::Outgoing;
+pub use shell::Shell;
 pub use ticket::Ticket;
 use prs::Then;
 
@@ -57,6 +59,8 @@ pub enum Msg {
     Output,
     /// Session id at the start, and process id.
     Exited(String, u32),
+    /// A shell's process id.
+    ShellEnded(u32),
     Scan { worktrees: Vec<Worktree>, sessions: Vec<Session>, live: Option<HashMap<String, Live>>, work: HashMap<String, Work> },
     Changes(PathBuf, BTreeMap<PathBuf, Change>),
     Doc(u64, Doc),
@@ -104,6 +108,8 @@ pub enum Button {
     /// Pull requests, rather than sessions.
     PrList(bool),
     PrTab(PrTab),
+    /// A chat's terminal, rather than the chat.
+    Shell(bool),
     PipeList,
     ItemList,
     /// Start typing a search for tickets.
@@ -326,6 +332,8 @@ enum Drag {
     Split,
     /// Pressed in a file at this column and row, on this source line.
     File { from: (u16, u16), line: usize },
+    /// Pressed in the terminal at this column and row.
+    Shell { from: (u16, u16) },
     /// Pressed in the review on this row.
     Review { from: (u16, u16), row: usize },
 }
@@ -519,6 +527,10 @@ pub struct App {
     pub live_known: bool,
     pub live_failed: bool,
     pub terms: HashMap<String, Term>,
+    /// Terminals of your own, by the session they go with.
+    pub shells: HashMap<String, Shell>,
+    /// The terminal is on show in place of the chat.
+    shell_on: bool,
     pub notes: HashMap<String, String>,
     pub selected: Option<String>,
     pub session_scroll: usize,
@@ -620,6 +632,8 @@ impl App {
             live_known: false,
             live_failed: false,
             terms: HashMap::new(),
+            shells: HashMap::new(),
+            shell_on: false,
             notes: HashMap::new(),
             selected: None,
             session_scroll: 0,
@@ -863,6 +877,8 @@ impl App {
             Button::PipeTab(t) => self.show_pipe_tab(t),
             Button::Approve => self.start_approving(),
             Button::PrTab(t) => self.show_pr_tab(t),
+            Button::Shell(on) if on != self.on_shell() => self.switch_shell(),
+            Button::Shell(_) => {}
             // Reading a pull request's list of files doesn't mean leaving its overview.
             Button::Side(Side::Changes) if self.prs.on => self.side = Side::Changes,
             Button::Side(Side::Files) if self.prs.on => self.with_checkout(Then::Files),
@@ -939,6 +955,7 @@ impl App {
             Msg::Input(Event::FocusLost) => self.focused = false,
             Msg::Input(_) => {}
             Msg::Exited(key, pid) => self.exited(&key, pid),
+            Msg::ShellEnded(pid) => self.shell_ended(pid),
             Msg::Scan { worktrees, sessions, live, work } => {
                 self.work = work;
                 self.scanned(worktrees, sessions, live);
@@ -1087,6 +1104,9 @@ impl App {
                 && let Some(t) = self.terms.remove(&old)
             {
                 self.terms.insert(id.clone(), t);
+                if let Some(s) = self.shells.remove(&old) {
+                    self.shells.insert(id.clone(), s);
+                }
                 if self.selected.as_ref() == Some(&old) {
                     self.selected = Some(id.clone());
                 }
@@ -1138,7 +1158,7 @@ impl App {
         let wanted = set::get().on(Id::Alerts);
         for (id, l) in self.live.iter().filter(|_| wanted) {
             let stopped = l.status != Status::Working && was.get(id).is_some_and(|w| w.status == Status::Working);
-            let looking = self.focused && self.settings.is_none() && !self.pipes.on && !self.items.on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
+            let looking = self.focused && self.settings.is_none() && !self.pipes.on && !self.items.on && !self.shell_on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
             if stopped
                 && !looking
                 && let Some(s) = self.all.iter().find(|s| &s.id == id)
@@ -1246,7 +1266,7 @@ impl App {
 
     fn relist(&mut self) {
         self.archived_count = self.all.iter().filter(|s| s.archived).count();
-        let shown = |s: &&Session| !s.archived || self.show_archived || self.terms.contains_key(&s.id);
+        let shown = |s: &&Session| !s.archived || self.show_archived || self.terms.contains_key(&s.id) || self.shells.contains_key(&s.id);
         let found = self.all.iter().filter(shown).cloned().collect();
         self.merge(found);
     }
@@ -1280,6 +1300,7 @@ impl App {
             return self.show_pr_tab(PrTab::Claude);
         }
         self.ticket = None;
+        self.shell_on = false;
         self.file = None;
         self.reviewing = false;
         self.focus = Focus::Main;
@@ -1289,9 +1310,9 @@ impl App {
 
     /// Goes back from a file or the changes to what they belong to.
     fn leave(&mut self) {
-        let ticket = self.ticket.take();
+        let (ticket, shell) = (self.ticket.take(), self.shell_on);
         if self.prs.on { self.show_pr_tab(PrTab::Overview) } else { self.show_chat() }
-        self.ticket = ticket;
+        (self.ticket, self.shell_on) = (ticket, shell);
     }
 
     /// Resumes the selected session in the main pane, unless it's already running somewhere.
@@ -1514,6 +1535,7 @@ impl App {
         self.tick_prs();
         self.tick_pipes();
         self.tick_items();
+        self.tick_shells();
         if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6)) {
             self.toast = None;
         }
@@ -1562,6 +1584,10 @@ impl App {
                     self.settings_paste(text);
                 } else if self.items.on {
                     self.items_paste(text);
+                } else if self.on_shell() {
+                    if let Some(s) = self.shell() {
+                        s.term.paste(text);
+                    }
                 } else if self.file.is_none()
                     && !self.pipes.on
                     && !self.reviewing
@@ -1624,6 +1650,7 @@ impl App {
             }
             KeyCode::Char(' ') => self.open_any(),
             KeyCode::Char('c') => self.show_chat(),
+            KeyCode::Char('`') => self.switch_shell(),
             KeyCode::Char('i') => self.show_this_ticket(),
             KeyCode::Char('N') => self.show_next(),
             KeyCode::Char('d') => self.show_changes_tab(),
@@ -1694,6 +1721,7 @@ impl App {
         let running = self.all.iter().chain(&self.fresh).filter(|s| self.live.contains_key(&s.id) || self.terms.contains_key(&s.id));
         let mut in_use: Vec<PathBuf> = running.map(|s| s.worktree.clone()).collect();
         in_use.extend(self.live.values().filter_map(|l| Some(sessions::worktree_of(&l.cwd, &self.worktrees)?.to_path_buf())));
+        in_use.extend(self.shells.values().filter_map(|s| Some(sessions::worktree_of(&s.dir, &self.worktrees)?.to_path_buf())));
         let (tx, worktrees) = (self.tx.clone(), self.worktrees.clone());
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Tidy(tidy::look(&worktrees, &in_use)));
@@ -1873,6 +1901,9 @@ impl App {
         }
         if self.on_ticket() {
             return self.ticket_key(k);
+        }
+        if self.on_shell() {
+            return self.shell_key(k);
         }
         let Some(id) = self.selected.clone() else { return };
         if k.code == KeyCode::Enter && self.terms.get(&id).is_some_and(|t| matches!(t.prompt(), Prompt::Holds(_))) {
@@ -2349,6 +2380,8 @@ impl App {
                 if click {
                     self.follow_in_overview(x, y);
                 }
+            } else if self.on_shell() {
+                self.shell_mouse(m, main);
             } else if !(click && self.follow_at(x, y))
                 && let Some(t) = self.selected.as_ref().and_then(|id| self.terms.get(id))
             {
@@ -2396,6 +2429,15 @@ impl App {
                     let scroll = r.scroll;
                     self.review_step(|r, seen| r.fold(!folded, seen));
                     self.review().scroll = scroll;
+                }
+            }
+            Drag::Shell { from } => {
+                let y = m.row.clamp(main.y, main.bottom().max(1) - 1) - main.y;
+                if y != from.1 || self.shell().is_some_and(|s| s.picked.is_some()) {
+                    self.pick_lines(from.1, y);
+                } else if up {
+                    // A click, not a drag.
+                    self.follow_at(from.0, from.1);
                 }
             }
             Drag::File { from, line } => {

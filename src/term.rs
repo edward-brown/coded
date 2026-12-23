@@ -1,4 +1,4 @@
-//! One `claude` process in a pseudo-terminal, with its screen kept in memory.
+//! One `claude` or shell process in a pseudo-terminal, with its screen kept in memory.
 use anyhow::Result;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::buffer::Buffer;
@@ -224,6 +224,31 @@ impl Term {
         let text = lock(&self.parser).screen().contents();
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         lines[lines.len().saturating_sub(8)..].join("\n")
+    }
+
+    /// Whether what's running has asked for the mouse.
+    pub fn wants_mouse(&self) -> bool {
+        lock(&self.parser).screen().mouse_protocol_mode() != vt100::MouseProtocolMode::None
+    }
+
+    /// Back through what has gone off the top, or down again.
+    pub fn scroll(&self, by: isize) {
+        let mut p = lock(&self.parser);
+        let at = p.screen().scrollback().saturating_add_signed(by);
+        p.screen_mut().set_scrollback(at);
+    }
+
+    /// The words on some rows of the screen as you see it, with lines that were wrapped joined up again.
+    pub fn text_of(&self, from: u16, to: u16) -> String {
+        let p = lock(&self.parser);
+        let cols = p.screen().size().1.get();
+        let text = p.screen().contents_between(from, 0, to, cols);
+        text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim_matches('\n').into()
+    }
+
+    /// The process group it's taking keys for, which is the shell itself while nothing else is running.
+    pub fn leader(&self) -> Option<i32> {
+        self.master.process_group_leader()
     }
 
     pub fn kill(&mut self) {

@@ -211,7 +211,8 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     let split = Rect { y: files.y - 1, height: 1, ..files };
     app.buttons.clear();
     app.areas = Areas { sessions, files, main, divider, split };
-    for t in app.terms.values_mut() {
+    let shells = app.shells.values_mut().map(|s| &mut s.term);
+    for t in app.terms.values_mut().chain(shells) {
         t.resize(pane.height, pane.width);
     }
 
@@ -258,6 +259,8 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     } else if app.on_ticket() {
         ticket::draw(app, buf, title, main);
         None
+    } else if app.on_shell() {
+        draw_shell(app, buf, title, main)
     } else {
         draw_chat(app, buf, title, main)
     };
@@ -495,7 +498,9 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
         if on {
             style = style.add_modifier(Modifier::BOLD);
         }
-        let room = text.width.saturating_sub(x + 5 + width(&age));
+        // Something is running in its terminal.
+        let busy = app.shells.get(&s.id).is_some_and(|s| s.running.is_some());
+        let room = text.width.saturating_sub(x + 5 + width(&age) + if busy { 2 } else { 0 });
         let name = match s.kind {
             // The ticket above says the rest.
             Some(k) if filed && !s.ticket.is_empty() => k.label().into(),
@@ -503,6 +508,9 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
         };
         put(buf, text, x + 4, 0, &name, style);
         put_right(buf, text, 0, &age, fg(DIM));
+        if busy {
+            put(buf, text, text.width.saturating_sub(width(&age) + 2), 0, "$", fg(GREEN));
+        }
     }
 }
 
@@ -976,7 +984,46 @@ fn draw_preview(f: &mut FileView, buf: &mut Buffer, area: Rect) {
     (f.drawn, f.links) = (drawn, links);
 }
 
-fn draw_chat(app: &App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Position> {
+/// The switch between a chat and its terminal. Returns the room that's left for the title.
+fn chat_or_shell(app: &mut App, buf: &mut Buffer, title: Rect) -> Rect {
+    let on = app.on_shell();
+    // Something worth going back for.
+    let mark = app.current().map_or("", |s| look_at(app, s).0);
+    let chat = if on && !mark.is_empty() { format!("Chat {mark}") } else { "Chat".into() };
+    let shell = if app.shell().is_some_and(|s| s.running.is_some()) { "Terminal $" } else { "Terminal" };
+    segments(buf, title, &[(&chat, !on, Button::Shell(false)), (shell, on, Button::Shell(true))], &mut app.buttons);
+    Rect { width: title.width.saturating_sub(width(&chat) + width(shell) + 6), ..title }
+}
+
+/// A chat's own terminal.
+fn draw_shell(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Position> {
+    let title = chat_or_shell(app, buf, title);
+    let s = app.current()?;
+    let name = fit_name(s, title.width);
+    let x = put(buf, title, 0, 0, &name, fg(if s.kind.is_some() { name_colour(s) } else { WHITE }).add_modifier(Modifier::BOLD));
+    let Some(t) = app.shell() else {
+        put(buf, area, 1, 1, "This terminal has closed. Press Enter for a new one.", fg(DIM));
+        return None;
+    };
+    // Only when it isn't where the files on the left are.
+    if t.dir != app.worktree() {
+        let place = app.short(&t.dir);
+        put(buf, title, x + 2, 0, &fit(&format!("opened in {place}"), title.width.saturating_sub(x + 2)), fg(AMBER));
+    }
+    let cursor = t.term.draw(area, buf, fg(TEXT).bg(BG));
+    if let Some(p) = &t.picked {
+        let from = area.y + p.rows.0;
+        let row = |y: u16| (area.x..area.right()).map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' ')).collect::<Vec<_>>();
+        if from + p.shown.len() as u16 <= area.bottom() && p.shown.iter().zip(from..).all(|(l, y)| row(y) == *l) {
+            buf.set_style(Rect { y: from, height: p.shown.len() as u16, ..area }, Style::new().bg(SELECTED));
+        }
+    }
+    cursor
+}
+
+fn draw_chat(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Position> {
+    let title = if app.prs.on || app.current().is_none() { title } else { chat_or_shell(app, buf, title) };
+    let app = &*app;
     let Some(s) = app.current() else {
         if app.prs.on {
             prs::draw_no_session(app, buf, area);
@@ -1029,6 +1076,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("Space", "anything"),
         ("n", "new session"),
         ("c", "chat"),
+        ("`", if app.on_shell() { "chat" } else { "terminal" }),
         ("i", "ticket"),
         ("N", "next step"),
         ("T", if app.items.on { "sessions" } else { "tickets" }),
@@ -1106,7 +1154,7 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         }
         keys.extend([("] [", "changed files".into()), ("f", "find".into()), ("v", "select".into())]);
         if f.marked.is_none() {
-            let back = if app.reviewing { "back to changes" } else if app.prs.on { "back to overview" } else if app.ticket.is_some() { "back to ticket" } else { "back to chat" };
+            let back = if app.reviewing { "back to changes" } else if app.prs.on { "back to overview" } else if app.ticket.is_some() { "back to ticket" } else if app.from_shell() { "back to terminal" } else { "back to chat" };
             keys.push(("Esc", back.into()));
         }
         keys
@@ -1144,7 +1192,7 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
         if app.prs.on {
             keys.extend([("V", "vote".into()), ("Tab", "Claude".into())]);
         }
-        keys.extend([("o", "open file".into()), ("Esc", if app.prs.on { "overview" } else if app.ticket.is_some() { "back to ticket" } else { "back to chat" }.into())]);
+        keys.extend([("o", "open file".into()), ("Esc", if app.prs.on { "overview" } else if app.ticket.is_some() { "back to ticket" } else if app.from_shell() { "back to terminal" } else { "back to chat" }.into())]);
         keys
     };
     keys_and_more(buf, area, &keys);
@@ -1185,6 +1233,21 @@ fn footer(app: &App, buf: &mut Buffer, area: Rect) {
     if let Some(p) = app.settings.as_ref().filter(|_| !app.prefix) {
         return keys_and_more(buf, area, &settings::keys(app, p));
     }
+    if app.on_shell() && !app.prefix && app.focus == Focus::Main {
+        if let Some(p) = app.shell().and_then(|s| s.picked.as_ref()) {
+            let n = p.lines();
+            return keys_and_more(buf, area, &[("Enter", format!("give {n} line{} to Claude", if n == 1 { "" } else { "s" })), ("Esc", "let go".into())]);
+        }
+        let first = set::prefix();
+        let bold = fg(WHITE).add_modifier(Modifier::BOLD);
+        let x = put(buf, area, 0, 0, "Typing goes to the terminal", fg(SOFT)) + 3;
+        let x = put(buf, area, x, 0, &format!("{first} `"), bold) + 1;
+        let x = put(buf, area, x, 0, "chat", fg(SOFT)) + 3;
+        let x = put(buf, area, x, 0, "Drag", bold) + 1;
+        put(buf, area, x, 0, "over lines for Claude", fg(SOFT));
+        put_right(buf, area, 0, &format!("{first} more"), fg(DIM));
+        return;
+    }
     if app.items.on && !app.prefix {
         return keys_and_more(buf, area, &items::keys(app));
     }
@@ -1223,7 +1286,9 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
     let bold = fg(WHITE).add_modifier(Modifier::BOLD);
     match app.dialog.as_ref()? {
         Dialog::Quit => {
-            let a = popup(buf, all, 58, 7);
+            let running = app.running();
+            let more = if running.is_empty() { 0 } else { running.len().min(6) as u16 + 2 };
+            let a = popup(buf, all, 58, 7 + more);
             let n = app.terms.len();
             let busy = app.terms.keys().filter(|id| app.status(id) == Status::Working).count();
             put(buf, a, 0, 0, "Quit coded?", bold);
@@ -1240,7 +1305,14 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 1 => put(buf, a, 0, 3, "You'll lose 1 comment you haven't sent.", fg(AMBER)),
                 c => put(buf, a, 0, 3, &format!("You'll lose {c} comments you haven't sent."), fg(AMBER)),
             };
-            put(buf, a, 0, 4, "y quit    n stay", fg(TEXT));
+            if more > 0 {
+                put(buf, a, 0, 4, "It also stops these, in your terminals:", fg(AMBER));
+                for (y, (name, place)) in running.iter().take(6).enumerate() {
+                    let x = put(buf, a, 2, 5 + y as u16, name, fg(TEXT));
+                    put(buf, a, x + 2, 5 + y as u16, &fit(place, a.width.saturating_sub(x + 2)), fg(DIM));
+                }
+            }
+            put(buf, a, 0, 4 + more, "y quit    n stay", fg(TEXT));
             None
         }
         Dialog::Help => {

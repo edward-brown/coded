@@ -3,7 +3,7 @@
 //! `cargo test` fails when they no longer match the app. To redraw them:
 //!
 //!     UPDATE_SCREENSHOTS=1 cargo test screenshots
-use crate::app::{App, Button, Dialog, Edit, ItemNews, Msg, News, PrTab, SettingRow, Sort};
+use crate::app::{App, Button, Dialog, Edit, ItemNews, Msg, News, PrTab, SettingRow, Shell, Sort};
 use crate::items::{Assign, Category, Item, Outcome, Person};
 use crate::naming::Kind;
 use crate::prs::{Check, Comment, Details, Group, Pr, Remote, Reviewer, Thread};
@@ -12,7 +12,7 @@ use crate::sessions::{Live, Session, Status};
 use crate::settings::{self, Id};
 use crate::term::Term;
 use crate::ui;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::{Backend, TestBackend};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
@@ -1620,4 +1620,106 @@ fn tickets_fit_any_window() {
     press(app, &[KeyCode::Down, KeyCode::Char('s')]);
     let mut t = Terminal::new(TestBackend::new(60, 14)).unwrap();
     t.draw(|f| ui::draw(app, f, true)).unwrap();
+}
+
+/// Gives the selected chat a terminal that runs a script, and waits for it to say something.
+fn with_shell(d: &mut Demo, script: &str, until: &str) {
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
+    let (pane, dir) = (d.app.areas.main, d.app.worktree());
+    let tx = d.app.sender();
+    let term = Term::start("sh", &["-c".to_string(), script.into()], &dir, (pane.height, pane.width), move |ended| {
+        if ended {
+            let _ = tx.send(Msg::ShellEnded(0));
+        }
+    })
+    .unwrap();
+    let began = Instant::now();
+    while !term.contents().contains(until) {
+        assert!(began.elapsed() < Duration::from_secs(10), "the demo terminal never said {until}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let id = d.app.selected.clone().unwrap();
+    d.app.shells.insert(id, Shell::new(term, dir));
+    d.app.command(KeyEvent::new(KeyCode::Char('`'), KeyModifiers::NONE));
+}
+
+const SHELL: &str = "\x1b[38;2;143;209;158m➜\x1b[0m  \x1b[38;2;127;209;193m214-gift-cards\x1b[0m \x1b[38;2;138;184;255mgit:(\x1b[38;2;255;157;148mfeature/214-giftCards\x1b[38;2;138;184;255m)\x1b[0m dotnet watch --project src/Web
+\x1b[38;2;127;209;193mdotnet watch\x1b[0m Hot reload enabled.
+\x1b[38;2;143;209;158minfo\x1b[0m: Now listening on: \x1b[38;2;138;184;255mhttp://localhost:5080\x1b[0m
+\x1b[38;2;143;209;158minfo\x1b[0m: Application started. Press Ctrl+C to shut down.
+\x1b[38;2;127;209;193mdotnet watch\x1b[0m File updated: src/Orders/CheckoutService.cs
+\x1b[38;2;127;209;193mdotnet watch\x1b[0m Hot reload succeeded.
+\x1b[38;2;143;209;158minfo\x1b[0m: POST /checkout \x1b[38;2;143;209;158m200\x1b[0m in 84 ms
+\x1b[38;2;143;209;158minfo\x1b[0m: GET  /orders/1042 \x1b[38;2;143;209;158m200\x1b[0m in 12 ms
+\x1b[38;2;255;157;148mfail\x1b[0m: Unhandled exception while handling POST /refunds/1042
+      System.InvalidOperationException: Gift card GC-114 is closed
+         at Paperback.Refunds.RefundService.RefundAsync(Order order)
+         in src/Refunds/RefundService.cs:3
+\x1b[38;2;143;209;158minfo\x1b[0m: POST /refunds/1042 \x1b[38;2;255;157;148m500\x1b[0m in 18 ms
+";
+
+fn mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+    let main = app.areas.main;
+    app.handle(Msg::Input(Event::Mouse(MouseEvent { kind, column: main.x + x, row: main.y + y, modifiers: KeyModifiers::NONE })));
+}
+
+#[test]
+fn screenshots_terminal() {
+    let mut d = demo("terminal");
+    write(&d.dir, "shell", &SHELL.replace('\n', "\r\n"));
+    let script = format!("cat '{}'; sleep 30", d.dir.join("shell").display());
+    with_shell(&mut d, &script, "in 18 ms");
+    d.app.shells.values_mut().for_each(|s| s.running = Some("dotnet watch".into()));
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(&mut d.app, f, true)).unwrap();
+    // The lines about what went wrong.
+    mouse(&mut d.app, MouseEventKind::Down(MouseButton::Left), 4, 8);
+    mouse(&mut d.app, MouseEventKind::Drag(MouseButton::Left), 4, 11);
+    mouse(&mut d.app, MouseEventKind::Up(MouseButton::Left), 4, 11);
+    let picked = d.app.shell().unwrap().picked.as_ref().unwrap();
+    assert!(picked.text.starts_with("fail: Unhandled") && picked.text.ends_with("RefundService.cs:3") && picked.lines() == 4);
+    check("terminal", &mut d.app);
+}
+
+#[test]
+fn each_chat_has_its_own_terminal() {
+    let mut d = demo("terminals");
+    with_shell(&mut d, "echo in src/Orders/GiftCard.cs:3; cat", "GiftCard");
+    let screen = |a: &mut App| {
+        let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+        t.draw(|f| ui::draw(a, f, true)).unwrap();
+        t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+    };
+    assert!(d.app.on_shell() && screen(&mut d.app).contains("Typing goes to the terminal"));
+    // Keys that mean something elsewhere are only typed here.
+    press(&mut d.app, &[KeyCode::Char('q'), KeyCode::Char('d'), KeyCode::Enter]);
+    let began = Instant::now();
+    while !d.app.shell().unwrap().term.contents().contains("qd\nqd") {
+        assert!(began.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A path opens, and Esc comes back here rather than to the chat.
+    screen(&mut d.app);
+    mouse(&mut d.app, MouseEventKind::Down(MouseButton::Left), 8, 0);
+    mouse(&mut d.app, MouseEventKind::Up(MouseButton::Left), 8, 0);
+    assert!(d.app.file.as_ref().is_some_and(|f| f.path.ends_with("GiftCard.cs")));
+    press(&mut d.app, &[KeyCode::Esc, KeyCode::Esc]);
+    assert!(d.app.on_shell());
+    // Another session shows its chat, and has no terminal yet. This one is still there afterwards.
+    d.app.select("d".into(), false);
+    assert!(!d.app.on_shell() && d.app.shell().is_none());
+    d.app.select("a".into(), false);
+    assert!(!d.app.on_shell() && d.app.shell().is_some());
+    // What's running is marked, and quitting says so.
+    d.app.shells.values_mut().for_each(|s| s.running = Some("dotnet watch".into()));
+    assert!(screen(&mut d.app).contains("Terminal $"));
+    d.app.command(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert!(!d.app.quit && screen(&mut d.app).contains("dotnet watch  214-gift-cards"));
+    press(&mut d.app, &[KeyCode::Char('n')]);
+    // Once it ends, you're back at the chat.
+    d.app.command(KeyEvent::new(KeyCode::Char('`'), KeyModifiers::NONE));
+    let pid = d.app.shell().unwrap().term.pid.unwrap();
+    d.app.handle(Msg::ShellEnded(pid));
+    assert!(!d.app.on_shell() && d.app.shells.is_empty() && !screen(&mut d.app).contains("Typing goes"));
 }

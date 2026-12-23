@@ -177,7 +177,7 @@ impl App {
         match get().text(Id::Quit).as_str() {
             set::ALWAYS => false,
             set::NEVER => true,
-            _ => self.terms.is_empty(),
+            _ => self.terms.is_empty() && self.running().is_empty(),
         }
     }
 
