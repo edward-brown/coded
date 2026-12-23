@@ -61,10 +61,10 @@ struct Transcript {
     ai_title: Option<String>,
     agent_name: Option<String>,
     branch: Option<String>,
-    /// The latest skill you typed, with its arguments.
-    typed_skill: Option<(Kind, String)>,
-    /// The latest skill Claude started by itself.
-    claude_skill: Option<(Kind, String)>,
+    /// Commands you typed, latest last, with their arguments. Which ones name a session can change.
+    typed: Vec<(String, String)>,
+    /// Skills Claude started by itself.
+    by_claude: Vec<(String, String)>,
     last_prompt_at: i64,
     said: String,
     asked: Option<String>,
@@ -117,8 +117,8 @@ impl Scanner {
                 s.title = tidy(&title);
             }
             let skill = t.skill();
-            s.kind = skill.map(|(kind, _)| *kind);
-            let args = skill.map_or("", |(_, args)| args.as_str());
+            s.kind = skill.map(|(kind, _)| kind);
+            let args = skill.map_or("", |(_, args)| args);
             let worktree = s.worktree.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let branch = worktrees.iter().find(|w| w.path == s.worktree && w.path != root.path);
             let branch = branch.map(|w| w.branch.as_str()).or(t.branch.as_deref()).unwrap_or("");
@@ -197,9 +197,9 @@ impl Transcript {
                     }
                 }
                 if kind == "user"
-                    && let Some(skill) = v["message"]["content"].as_str().and_then(typed_skill)
+                    && let Some(skill) = v["message"]["content"].as_str().and_then(typed_command)
                 {
-                    self.typed_skill = Some(skill);
+                    ran(&mut self.typed, skill);
                 }
                 for c in v["message"]["content"].as_array().into_iter().flatten() {
                     if kind == "assistant" && c["type"] == "text" {
@@ -210,9 +210,9 @@ impl Transcript {
                         self.asked = None;
                         let i = &c["input"];
                         if c["name"] == "Skill"
-                            && let Some(k) = i["skill"].as_str().and_then(Kind::from_skill)
+                            && let Some(k) = i["skill"].as_str()
                         {
-                            self.claude_skill = Some((k, i["args"].as_str().unwrap_or("").into()));
+                            ran(&mut self.by_claude, (k.into(), i["args"].as_str().unwrap_or("").into()));
                         }
                         let used = match c["name"].as_str().unwrap_or("") {
                             "Edit" | "Write" | "MultiEdit" => i["file_path"].as_str(),
@@ -233,8 +233,13 @@ impl Transcript {
     }
 
     /// What you typed wins, because planning can run the research skill along the way.
-    fn skill(&self) -> Option<&(Kind, String)> {
-        self.typed_skill.as_ref().or(self.claude_skill.as_ref())
+    fn skill(&self) -> Option<(Kind, &str)> {
+        let latest = |all: &'_ [(String, String)]| all.iter().rposition(|(c, _)| Kind::from_command(c).is_some());
+        let (c, args) = match latest(&self.typed) {
+            Some(i) => &self.typed[i],
+            None => &self.by_claude[latest(&self.by_claude)?],
+        };
+        Some((Kind::from_command(c)?, args))
     }
 
     /// Claude Code's own archive mark. A prompt sent since then brings the session back.
@@ -284,13 +289,19 @@ pub fn what_you_said(content: &Value, words: usize) -> String {
     text.split_whitespace().take(words).collect::<Vec<_>>().join(" ")
 }
 
-/// Reads the skill out of "<command-name>/cs-plan</command-name> <command-args>214</command-args>".
-fn typed_skill(message: &str) -> Option<(Kind, String)> {
+/// Remembers each command once, by its latest use.
+fn ran(all: &mut Vec<(String, String)>, one: (String, String)) {
+    all.retain(|(c, _)| *c != one.0);
+    all.push(one);
+}
+
+/// Reads the command out of "<command-name>/cs-plan</command-name> <command-args>214</command-args>".
+fn typed_command(message: &str) -> Option<(String, String)> {
     let tag = |name: &str| {
         let (_, rest) = message.split_once(&format!("<{name}>"))?;
         Some(rest.split_once(&format!("</{name}>"))?.0.trim())
     };
-    Some((Kind::from_skill(tag("command-name")?)?, tag("command-args").unwrap_or("").into()))
+    Some((tag("command-name")?.into(), tag("command-args").unwrap_or("").into()))
 }
 
 /// The innermost worktree that contains `path`.
@@ -423,7 +434,7 @@ mod tests {
         assert_eq!(t.skill().unwrap().0, Kind::Research);
         t.line(&typed("cs-plan"));
         t.line(ran);
-        assert_eq!(t.skill(), Some(&(Kind::Plan, "214 x".into())));
+        assert_eq!(t.skill(), Some((Kind::Plan, "214 x")));
         t.line(&typed("cs-pr"));
         assert_eq!(t.skill().unwrap().0, Kind::Plan);
         t.line(&typed("cs-implement"));

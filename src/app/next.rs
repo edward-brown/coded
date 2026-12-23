@@ -2,9 +2,6 @@
 use super::*;
 use crate::plan::Stage;
 
-/// The skill that opens a ticket's pull request.
-const PR_SKILL: &str = "cs-pr";
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     /// A new session that runs the command.
@@ -29,8 +26,10 @@ pub struct Next {
     pub place: usize,
     /// Anything worth knowing first, and whether it's a warning.
     pub notes: Vec<(bool, String)>,
-    /// The other way of doing it: in a new session, or the one that's there.
-    pub other: Option<Act>,
+    /// The other way of doing it, with its command: in a new session, or the one that's there.
+    pub other: Option<(Act, String)>,
+    /// The setting that has no command in it, if that's what is stopping this.
+    pub unset: Option<Id>,
 }
 
 impl App {
@@ -41,7 +40,11 @@ impl App {
             return self.say("This session isn't on a ticket.");
         };
         self.fetch_prs_for_ticket();
-        self.dialog = Some(Dialog::Next(self.next_step(&ticket)));
+        let next = self.next_step(&ticket);
+        if let Some(id) = next.unset {
+            return self.say(format!("There's no command for a ticket that's {}. Settings has it, under Next steps.", id.spec().label));
+        }
+        self.dialog = Some(Dialog::Next(next));
     }
 
     /// A pull request may have turned up since the question was asked.
@@ -62,7 +65,14 @@ impl App {
         let about = sessions.iter().filter(|s| !s.about.is_empty()).max_by_key(|s| s.kind.is_some()).map_or(ticket, |s| &s.about);
         let stage = self.stage(ticket);
         let mut notes = Vec::new();
-        let run = |k: Kind| format!("/{} {ticket}", k.skill());
+        let s = set::get();
+        let command = |id: Id| set::fill_in(&s.text(id), &[("ticket", ticket), ("title", about)]);
+        let mut unset = None;
+        let mut needs = |id: Id| {
+            let c = command(id);
+            unset = c.is_empty().then_some(id);
+            c
+        };
         // Carries on in the session there is, starts one if there isn't, or goes to it if it's busy.
         let with = |k: Kind, start: String, tell: String, notes: &mut Vec<(bool, String)>| match session(k) {
             None => (Act::Start(Some(k)), start, None),
@@ -74,18 +84,18 @@ impl App {
                 });
                 (Act::Open(s.id.clone()), String::new(), None)
             }
-            Some(s) => (Act::Tell(s.id.clone()), tell, Some(Act::Start(Some(k)))),
+            Some(s) => (Act::Tell(s.id.clone()), tell, Some((Act::Start(Some(k)), start)).filter(|(_, c)| !c.is_empty())),
         };
         let (title, (act, command, other)) = match stage {
             None | Some(Stage::Researched) => {
                 let tell = "Carry on with the plan".to_string();
-                (format!("plan {about}"), with(Kind::Plan, run(Kind::Plan), tell, &mut notes))
+                (format!("plan {about}"), with(Kind::Plan, needs(Id::NextPlan), tell, &mut notes))
             }
             Some(Stage::SignOff) => {
                 notes.push((false, "Once you're happy with it, tell Claude it's approved and it updates the plan.".into()));
                 (format!("sign off the plan for {about}"), (Act::ReadPlan, String::new(), None))
             }
-            Some(Stage::Ready) => (format!("build {about}"), with(Kind::Implement, run(Kind::Implement), "Start with the first phase".into(), &mut notes)),
+            Some(Stage::Ready) => (format!("build {about}"), with(Kind::Implement, needs(Id::NextBuild), "Start with the first phase".into(), &mut notes)),
             Some(Stage::Building(at, _)) => {
                 let p = &phases[at];
                 let begun = p.tasks.iter().any(|t| t.0);
@@ -102,26 +112,32 @@ impl App {
                 let word = if begun { "finish" } else { "start" };
                 let tell = match at.checked_sub(1) {
                     _ if begun => format!("Carry on with phase {}", p.id),
-                    Some(last) => format!("Phase {} looks good. Start phase {}", phases[last].id, p.id),
+                    Some(last) => {
+                        let values = [("ticket", ticket), ("title", about), ("done", phases[last].id.as_str()), ("next", p.id.as_str())];
+                        let said = set::fill_in(&s.text(Id::NextPhase), &values);
+                        if said.is_empty() { format!("Start phase {}", p.id) } else { said }
+                    }
                     None => format!("Start phase {}", p.id),
                 };
-                (format!("{word} phase {}, {}", p.id, p.name), with(Kind::Implement, run(Kind::Implement), tell, &mut notes))
+                (format!("{word} phase {}, {}", p.id, p.name), with(Kind::Implement, needs(Id::NextBuild), tell, &mut notes))
             }
             Some(Stage::Built) => {
-                let command = format!("/{PR_SKILL}");
+                let command = needs(Id::NextPr);
                 if self.prs.remote.is_some() && self.prs.list.is_none() {
                     notes.push((false, "Still checking Azure DevOps for a pull request.".into()));
                 }
                 let mut step = with(Kind::Implement, command.clone(), command, &mut notes);
                 let new = |a: Act| if matches!(a, Act::Start(_)) { Act::Start(None) } else { a };
-                (step.0, step.2) = (new(step.0), step.2.map(new));
+                (step.0, step.2) = (new(step.0), step.2.map(|(a, c)| (new(a), c)));
                 (format!("open the pull request for {about}"), step)
             }
             Some(Stage::Pr(id)) => (format!("follow pull request {id}"), (Act::Pr(id), String::new(), None)),
             Some(Stage::Merged) => (format!("{about} is merged"), (Act::Tidy, String::new(), None)),
         };
-        let mut n = Next { ticket: ticket.into(), title, act, command, editing: false, places: self.places_for(ticket), place: 0, notes, other };
-        n.warn(work);
+        let mut n = Next { ticket: ticket.into(), title, act, command, editing: false, places: self.places_for(ticket), place: 0, notes, other, unset: None };
+        // Going to a session that's busy needs no command.
+        n.unset = unset.filter(|_| n.command.is_empty() && matches!(n.act, Act::Start(_) | Act::Tell(_)));
+        n.warn(work, &self.root);
         n
     }
 
@@ -132,7 +148,7 @@ impl App {
         n.ticket_changed(&self.worktrees);
         // The plan may only be in a worktree that isn't named after the ticket, or in the main folder.
         let holds = self.work.get(ticket).and_then(|w| sessions::worktree_of(&w.folder, &self.worktrees));
-        let on_it = |w: &Path| self.worktrees.iter().any(|t| t.path == w && t.branch.rsplit('/').next().and_then(naming::leading_ticket) == Some(ticket));
+        let on_it = |w: &Path| self.worktrees.iter().any(|t| t.path == w && t.branch.rsplit('/').next().and_then(naming::leading_ticket).as_deref() == Some(ticket));
         match holds {
             Some(w) if w != self.root => {
                 n.places.retain(|p| !matches!(p, Place::Existing(_)));
@@ -161,24 +177,16 @@ impl App {
             KeyCode::Char('w') if matches!(n.act, Act::Start(_)) => {
                 n.place = (n.place + 1) % n.places.len();
                 let ticket = n.ticket.clone();
-                n.warn(self.work.get(&ticket));
+                n.warn(self.work.get(&ticket), &self.root);
             }
             KeyCode::Char('f') if n.other.is_some() => {
                 let ticket = n.ticket.clone();
                 if let Some(o) = n.other.take() {
-                    n.other = Some(std::mem::replace(&mut n.act, o));
+                    // A new session knows nothing of the last one, so each has its own command.
+                    let was = std::mem::replace(&mut n.command, o.1);
+                    n.other = Some((std::mem::replace(&mut n.act, o.0), was));
                 }
-                // A new session knows nothing of the last one, so it needs the whole command.
-                if !n.command.starts_with('/') {
-                    if let Act::Start(Some(k)) = n.act {
-                        n.command = format!("/{} {ticket}", k.skill());
-                    }
-                } else if matches!(n.act, Act::Tell(_)) && !n.command.contains(PR_SKILL) {
-                    let again = self.next_step(&ticket);
-                    self.dialog = Some(Dialog::Next(again));
-                    return;
-                }
-                n.warn(self.work.get(&ticket));
+                n.warn(self.work.get(&ticket), &self.root);
             }
             KeyCode::Enter => {
                 if let Some(Dialog::Next(n)) = self.dialog.take() {
@@ -218,13 +226,14 @@ const NO_PLAN: &str = "The plan isn't there yet, so Claude won't find it. Press 
 
 impl Next {
     /// Says so if a new session wouldn't have the plan to work from.
-    fn warn(&mut self, work: Option<&Work>) {
+    fn warn(&mut self, work: Option<&Work>, root: &Path) {
         self.notes.retain(|(_, n)| n != NO_PLAN);
         let Some(w) = work.filter(|w| w.plan.is_some() && matches!(self.act, Act::Start(Some(Kind::Implement)))) else { return };
+        let s = set::get();
+        let has = |p: &Path| w.folder.file_name().is_some_and(|f| p.join(s.text(Id::Folder)).join(f).join(s.text(Id::PlanFile)).is_file());
         let here = match &self.places[self.place] {
-            Place::Existing(p) => w.folder.file_name().is_some_and(|f| p.join("docs/work").join(f).join("plan.md").is_file()),
-            // Both start from the main branch, or whatever the main folder is on.
-            Place::Main => w.on_main || self.place == 0,
+            Place::Existing(p) => has(p),
+            Place::Main => w.on_main || has(root),
             Place::NewWorktree => w.on_main,
         };
         if !here {

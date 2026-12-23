@@ -4,6 +4,23 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.20.0 - 2026-12-23
+
+### Added
+
+- Settings, on Ctrl-G `,`. Things that were fixed are now yours to change: the commands that name and colour
+  sessions, ticket numbers like `ABC-123`, where plans live and how they're read, what each next step runs, the key
+  you press first and more. `p` shows an example of what a setting does.
+- The anything menu finds settings.
+- Session types of your own, with a name, a colour and the commands that count.
+- A repository can have its own settings in `.coded.toml`, for a whole team. Commands in it are only used once you
+  agree to them.
+- Changes can be shown in blue and orange rather than green and red.
+
+### Changed
+
+- `f` in the next step keeps the changes you've made to each command as you switch between them.
+
 ## 0.19.0 - 2026-12-22
 
 ### Added

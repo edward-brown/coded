@@ -15,6 +15,7 @@ pub enum Sort {
     /// A place in coded, such as the pipelines.
     Tab,
     Action,
+    Setting,
 }
 
 impl Sort {
@@ -27,12 +28,13 @@ impl Sort {
             Sort::Text => "Text",
             Sort::Tab => "Tab",
             Sort::Action => "Action",
+            Sort::Setting => "Setting",
         }
     }
 }
 
 /// The tabs along the top. The first shows everything.
-pub const FILTERS: [(&str, &[Sort]); 7] = [
+pub const FILTERS: [(&str, &[Sort]); 8] = [
     ("All", &[]),
     ("Sessions", &[Sort::Session]),
     ("PRs", &[Sort::Pr]),
@@ -40,6 +42,7 @@ pub const FILTERS: [(&str, &[Sort]); 7] = [
     ("Files", &[Sort::File]),
     ("Text", &[Sort::Text]),
     ("Actions", &[Sort::Tab, Sort::Action]),
+    ("Settings", &[Sort::Setting]),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +55,7 @@ pub enum Go {
     Tab(Tab),
     /// A key that follows Ctrl-G.
     Command(char),
+    Setting(SettingRow),
     /// A key for the pull request or pipeline on screen.
     Pane(char),
 }
@@ -179,6 +183,7 @@ impl App {
             (Sort::Pr, self.any_prs()),
             (Sort::Pipeline, self.any_pipelines()),
             (Sort::Action, self.any_actions()),
+            (Sort::Setting, any_settings()),
         ] {
             if wanted(sort) {
                 groups.push(best(all, query, sort));
@@ -313,6 +318,7 @@ impl App {
             (if self.show_archived { "Hide archived sessions" } else { "Show archived sessions" }.into(), "", Go::Command('a')),
             (if self.hide_side { "Show the side" } else { "Hide the side" }.into(), "sidebar panel wide", Go::Command('b')),
             (if self.mouse { "Select text with the mouse" } else { "Turn the mouse back on" }.into(), "copy", Go::Command('m')),
+            ("Settings".into(), "preferences options configure", Go::Command(',')),
             ("All keys".into(), "help shortcuts", Go::Command('?')),
             ("Quit".into(), "exit close", Go::Command('q')),
         ];
@@ -329,7 +335,7 @@ impl App {
             all.push((format!("Open {} on the web", p.id), "browser azure", Go::Pane('w')));
         }
         let key = |g: &Go| match g {
-            Go::Command(c) => format!("Ctrl-G {c}"),
+            Go::Command(c) => format!("{} {c}", set::prefix()),
             Go::Pane(c) => c.to_string(),
             _ => String::new(),
         };
@@ -392,6 +398,9 @@ impl App {
     }
 
     fn go(&mut self, to: Go, query: String) {
+        if !matches!(to, Go::Setting(_) | Go::Command(_)) {
+            self.settings = None;
+        }
         match to {
             Go::Session(id) => self.select(id, true),
             Go::Pr(id) => {
@@ -441,6 +450,7 @@ impl App {
                 self.leave_pipes();
                 self.show_chat();
             }
+            Go::Setting(row) => self.show_settings(Some(row)),
             Go::Command(c) => self.command(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
             Go::Pane(c) => {
                 let k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
@@ -452,6 +462,31 @@ impl App {
             }
         }
     }
+}
+
+/// Every setting, with what it's set to.
+fn any_settings() -> Vec<Found> {
+    let s = set::get();
+    let of = |section: set::Section| settings::rows(section, None).into_iter().map(move |r| (section, r));
+    let found = |(section, row): (set::Section, SettingRow)| {
+        let (name, also) = match row {
+            SettingRow::Set(id) => (id.spec().label.to_string(), format!("{} {}", id.spec().words, id.spec().group)),
+            SettingRow::Type(t) => (format!("{} sessions", s.types()[t].name), "type colour command skill name".into()),
+            _ => ("Add a session type".into(), "colour command skill new".into()),
+        };
+        // "new, or researched" says nothing away from its heading.
+        let name = if section == set::Section::Next { format!("Next step when {name}") } else { name };
+        let value = match row {
+            SettingRow::Set(id) => match s.text(id) {
+                v if v.is_empty() => "nothing".into(),
+                v => v,
+            },
+            SettingRow::Type(t) => s.types()[t].commands.iter().map(|c| format!("/{c}")).collect::<Vec<_>>().join(" "),
+            _ => String::new(),
+        };
+        Found { sort: Sort::Setting, name, place: value, also: format!("{also} {} settings", section.name()), go: Go::Setting(row) }
+    };
+    set::Section::ALL.into_iter().flat_map(of).map(found).collect()
 }
 
 /// The ones that match, best first, and how good the best is.
@@ -484,6 +519,8 @@ fn best(all: Vec<Found>, query: &str, sort: Sort) -> (i64, Vec<Found>) {
                 let in_name = pattern.score(Utf32Str::new(&f.name, &mut buf), &mut matcher).is_some();
                 if in_name { 150 - start } else { -start }
             }
+            // There are a lot of these, and they're rarely what you're after.
+            false if sort == Sort::Setting => 40,
             false => 100,
         };
         scored.push((score as i64 + start + tab + sort, f));

@@ -4,6 +4,7 @@ mod chats;
 mod comment;
 mod pipes;
 mod prs;
+mod settings;
 mod ticket;
 
 pub use pipes::STAGES_FROM;
@@ -16,6 +17,7 @@ use crate::repo::Change;
 use crate::review::{At, Branch, Row};
 use crate::sessions::Session;
 use crate::sessions::Status;
+use crate::settings::{self as set, Id};
 use crate::tidy::State;
 use crate::viewer::{TEXT, clean};
 use ratatui::Frame;
@@ -45,11 +47,29 @@ pub const RED: Color = rgb(0xff9d94);
 const ADDED: Color = rgb(0x1d3226);
 const REMOVED: Color = rgb(0x3a2325);
 const AMBER: Color = rgb(0xf2b866);
+const ORANGE: Color = rgb(0xffac6b);
+const ADDED_BLUE: Color = rgb(0x1b2f4d);
+const REMOVED_ORANGE: Color = rgb(0x45290f);
 
 // Kept apart from the status colours: amber is "asking" and blue is "working".
 const RESEARCH: Color = rgb(0xc9a6f5);
-const PLAN: Color = rgb(0x5fd7e0);
-const IMPLEMENT: Color = rgb(0xff9fb2);
+
+/// What was added and removed: the colour of its sign, and of the line behind it.
+pub fn change_colours() -> ((Color, Color), (Color, Color)) {
+    if set::get().is(Id::DiffColours, set::BLUE_ORANGE) {
+        ((BLUE, ADDED_BLUE), (ORANGE, REMOVED_ORANGE))
+    } else {
+        ((GREEN, ADDED), (RED, REMOVED))
+    }
+}
+
+fn plus() -> Color {
+    change_colours().0.0
+}
+
+fn minus() -> Color {
+    change_colours().1.0
+}
 
 fn name_colour(s: &Session) -> Color {
     match s.kind {
@@ -60,11 +80,7 @@ fn name_colour(s: &Session) -> Color {
 }
 
 fn kind_colour(k: Kind) -> Color {
-    match k {
-        Kind::Research => RESEARCH,
-        Kind::Plan => PLAN,
-        Kind::Implement => IMPLEMENT,
-    }
+    k.colour().map_or(TEXT, rgb)
 }
 
 /// Shortens the description rather than the type at the end.
@@ -139,6 +155,15 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     if all.width < 60 || all.height < 14 {
         put(buf, all, 0, 0, "Make this window bigger to use coded.", fg(TEXT));
         return;
+    }
+    if app.settings.is_some() {
+        header(app, buf, Rect { height: 1, ..all });
+        for x in all.x..all.right() {
+            buf[(x, all.y + 1)].set_symbol("─").set_fg(LINE);
+        }
+        app.buttons.clear();
+        let cursor = settings::draw(app, buf, Rect { y: all.y + 2, height: all.height - 3, ..all });
+        return finish(app, frame, cursor, true_colour);
     }
     let left_w = match app.side_width {
         _ if app.hide_side => 0,
@@ -239,6 +264,13 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     if app.file.is_some() && !app.pipes.on {
         highlight(app, buf, main);
     }
+    finish(app, frame, cursor, true_colour);
+}
+
+/// The bottom bar and anything in front, then the colours this terminal has.
+fn finish(app: &App, frame: &mut Frame, mut cursor: Option<Position>, true_colour: bool) {
+    let all = frame.area();
+    let buf = frame.buffer_mut();
     footer(app, buf, Rect { y: all.bottom() - 1, height: 1, ..all });
     if app.dialog.is_some() {
         cursor = draw_dialog(app, buf, all);
@@ -284,7 +316,9 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     let x = put(buf, area, x, 0, &app.repo_name, fg(DIM));
     let w = app.worktree();
     let mut place = app.short(&w);
-    if app.pipes.on {
+    if app.settings.is_some() {
+        place = "Settings".into();
+    } else if app.pipes.on {
         let on = app.pipes.list.iter().flatten().find(|p| Some(p.id) == app.pipes.selected);
         place = on.map_or("Azure DevOps".into(), |p| format!("Azure DevOps  {}", p.name));
     } else if app.prs.on {
@@ -297,10 +331,14 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+fn working_mark(frame: usize) -> &'static str {
+    if set::get().on(Id::Spinner) { SPINNER[frame % SPINNER.len()] } else { "●" }
+}
+
 /// The mark in the list, and the words above the chat. Only the states worth noticing have a mark.
 fn look(s: Status, frame: usize) -> (&'static str, &'static str, Color) {
     match s {
-        Status::Working => (SPINNER[frame % SPINNER.len()], "working", BLUE),
+        Status::Working => (working_mark(frame), "working", BLUE),
         Status::Asking => ("?", "asking you something", AMBER),
         Status::Ready => ("", "", DIM),
         Status::Closed => ("", "not running", DIM),
@@ -348,9 +386,9 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
     }
     if app.sessions.is_empty() {
         let text = if app.archived_count > 0 {
-            "All archived. Ctrl-G a shows them."
+            &format!("All archived. {} a shows them.", set::prefix())
         } else if app.live_known {
-            "None yet. Ctrl-G n starts one."
+            &format!("None yet. {} n starts one.", set::prefix())
         } else { "Looking for sessions" };
         put(buf, head, 0, 1, text, fg(FAINT));
         return;
@@ -522,14 +560,14 @@ fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
                 n if width(&format!("{n} open")) <= room => format!("{n} open"),
                 n => format!("┃{n}"),
             };
-            let parts = [(note.to_string(), DIM), (open, AMBER), (plus, GREEN)];
+            let parts = [(note.to_string(), DIM), (open, AMBER), (plus, change_colours().0.0)];
             let parts: Vec<_> = parts.into_iter().filter(|(t, _)| !t.is_empty()).collect();
             let total = parts.iter().map(|(t, _)| width(t) + 2).sum::<u16>().saturating_sub(2) + width(&removed);
             let mut x = line_in.width.saturating_sub(total);
             for (n, (text, colour)) in parts.iter().enumerate() {
                 x = put(buf, line_in, if n > 0 { x + 2 } else { x }, 0, text, fg(*colour));
             }
-            put(buf, line_in, x, 0, &removed, fg(RED));
+            put(buf, line_in, x, 0, &removed, fg(minus()));
             line_in.width.saturating_sub(total)
         };
         let indent = |depth: usize| 2 + (depth as u16 * 2).min(line_in.width / 2);
@@ -579,8 +617,8 @@ fn draw_change_list(app: &mut App, buf: &mut Buffer, area: Rect) {
 fn draw_diff_row(buf: &mut Buffer, line: Rect, l: &DiffLine, row: &Row, lit: bool) {
     let (sign, colour, bg) = match l.kind {
         diff::Kind::Same => ("", TEXT, None),
-        diff::Kind::Added => ("+", GREEN, Some(ADDED)),
-        diff::Kind::Removed => ("-", RED, Some(REMOVED)),
+        diff::Kind::Added => ("+", change_colours().0.0, Some(change_colours().0.1)),
+        diff::Kind::Removed => ("-", change_colours().1.0, Some(change_colours().1.1)),
     };
     if let Some(bg) = if lit { Some(SELECTED) } else { bg } {
         buf.set_style(line, Style::new().bg(bg));
@@ -642,9 +680,9 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     let files = if r.changed_files() == 1 { "1 file".into() } else { format!("{} files", r.changed_files()) };
     if r.loaded && !r.files.is_empty() {
         let x = put(buf, title, x, 0, &files, fg(DIM));
-        let x = put(buf, title, x + 2, 0, &format!("+{added}"), fg(GREEN));
+        let x = put(buf, title, x + 2, 0, &format!("+{added}"), fg(plus()));
         if removed > 0 {
-            put(buf, title, x + 1, 0, &format!("-{removed}"), fg(RED));
+            put(buf, title, x + 1, 0, &format!("-{removed}"), fg(minus()));
         }
     }
     if r.files.is_empty() {
@@ -691,8 +729,8 @@ fn draw_review(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
                     diff::What::Same => "not changed",
                     diff::What::Deleted => "deleted",
                 };
-                let x = put(buf, line, x + 2, 0, &format!("+{}", file.added), fg(GREEN));
-                let x = if file.removed > 0 { put(buf, line, x + 1, 0, &format!("-{}", file.removed), fg(RED)) } else { x };
+                let x = put(buf, line, x + 2, 0, &format!("+{}", file.added), fg(plus()));
+                let x = if file.removed > 0 { put(buf, line, x + 1, 0, &format!("-{}", file.removed), fg(minus())) } else { x };
                 put(buf, line, x + 2, 0, what, fg(match file.what {
                     diff::What::New => GREEN,
                     diff::What::Same => DIM,
@@ -820,8 +858,8 @@ fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     segments(buf, title, &modes, &mut app.buttons);
     let count = f.diff().map(|d| (d.added, d.removed));
     if let Some((added, removed)) = count {
-        let x = put(buf, title, x + 2, 0, &format!("+{added}"), fg(GREEN));
-        put(buf, title, x + 1, 0, &if removed > 0 { format!("-{removed}") } else { String::new() }, fg(RED));
+        let x = put(buf, title, x + 2, 0, &format!("+{added}"), fg(plus()));
+        put(buf, title, x + 1, 0, &if removed > 0 { format!("-{removed}") } else { String::new() }, fg(minus()));
     }
     match mode {
         Mode::Preview => return draw_preview(f, buf, area),
@@ -849,7 +887,7 @@ fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
         put(buf, area, 0, y, &format!("{:>w$}", i + 1, w = gutter as usize), fg(FAINT));
         let marked = doc.marks.has(i + 1);
         if marked {
-            put(buf, area, gutter + 1, y, "▎", fg(GREEN));
+            put(buf, area, gutter + 1, y, "▎", fg(plus()));
         }
         let mut x = start;
         'line: for (colour, text) in line {
@@ -866,7 +904,7 @@ fn draw_file(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
                     }
                     drawn.push(i + 1);
                     if marked {
-                        put(buf, area, gutter + 1, y, "▎", fg(GREEN));
+                        put(buf, area, gutter + 1, y, "▎", fg(plus()));
                     }
                 }
                 buf[(area.x + x, area.y + y)].set_char(c).set_fg(*colour);
@@ -891,7 +929,7 @@ fn draw_preview(f: &mut FileView, buf: &mut Buffer, area: Rect) {
         drawn.push(row.line);
         links.extend(row.links.iter().map(|(c, to)| (y, c.start as u16 + 2..c.end as u16 + 2, to.clone())));
         if row.changed {
-            put(buf, area, 0, y, "▎", fg(GREEN));
+            put(buf, area, 0, y, "▎", fg(plus()));
         }
         let mut x = 0;
         for (style, s) in &row.spans {
@@ -911,7 +949,7 @@ fn draw_chat(app: &App, buf: &mut Buffer, title: Rect, area: Rect) -> Option<Pos
             prs::draw_no_session(app, buf, area);
             return None;
         }
-        put(buf, area, 1, 1, "Ctrl-G n starts a session.", fg(DIM));
+        put(buf, area, 1, 1, &format!("{} n starts a session.", set::prefix()), fg(DIM));
         return None;
     };
     let (_, state, colour) = look_at(app, s);
@@ -970,6 +1008,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("b", if app.hide_side { "show side" } else { "hide side" }),
         ("s", "search chats"),
         ("x", "open or close tickets"),
+        (",", "settings"),
         ("w", "worktree"),
         ("t", "tidy worktrees"),
         ("a", if app.show_archived { "hide archived" } else { "show archived" }),
@@ -1075,7 +1114,7 @@ fn local_keys(app: &App, buf: &mut Buffer, area: Rect) {
 }
 
 fn keys_and_more(buf: &mut Buffer, area: Rect, keys: &[(&str, String)]) {
-    let more = "Ctrl-G more";
+    let more = &format!("{} more", set::prefix());
     let mut x = 0;
     for (key, what) in keys {
         if x + width(key) + 1 + width(what) + 2 + width(more) > area.width {
@@ -1106,10 +1145,13 @@ fn footer(app: &App, buf: &mut Buffer, area: Rect) {
     if matches!(app.dialog, Some(Dialog::Comment(_))) {
         return;
     }
+    if let Some(p) = app.settings.as_ref().filter(|_| !app.prefix) {
+        return keys_and_more(buf, area, &settings::keys(app, p));
+    }
     if !app.prefix && app.focus == Focus::Main && (app.pipes.on || app.file.is_some() || app.reviewing || app.on_overview() || app.on_ticket()) {
         return local_keys(app, buf, area);
     }
-    let lead = if app.prefix { "Now press" } else { "Ctrl-G then" };
+    let lead = &if app.prefix { "Now press".to_string() } else { format!("{} then", set::prefix()) };
     let mut x = put(buf, area, 0, 0, lead, fg(if app.prefix { AMBER } else { TEXT })) + 2;
     let more = "? all keys";
     for (key, what) in keys(app) {
@@ -1145,9 +1187,10 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             let n = app.terms.len();
             let busy = app.terms.keys().filter(|id| app.status(id) == Status::Working).count();
             put(buf, a, 0, 0, "Quit coded?", bold);
-            let what = if n == 1 { "This closes 1 open session.".into() } else { format!("This closes {n} open sessions.") };
+            let what = if n == 0 { "No sessions are open.".into() } else if n == 1 { "This closes 1 open session.".into() } else { format!("This closes {n} open sessions.") };
             put(buf, a, 0, 1, &what, fg(TEXT));
             match busy {
+                _ if n == 0 => 0,
                 0 => put(buf, a, 0, 2, "You can pick them up again next time.", fg(DIM)),
                 1 => put(buf, a, 0, 2, "Claude is still working in 1 of them and will stop.", fg(AMBER)),
                 b => put(buf, a, 0, 2, &format!("Claude is still working in {b} of them and will stop."), fg(AMBER)),
@@ -1191,7 +1234,7 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             ];
             let (name, file) = if app.pipes.on { ("In a pipeline", pipe) } else if app.prs.on { ("In a pull request", pr) } else { ("In a file", file) };
             let a = popup(buf, all, 66, (keys.len() + file.len() + 7) as u16);
-            put(buf, a, 0, 0, "After Ctrl-G", bold);
+            put(buf, a, 0, 0, &format!("After {}", set::prefix()), bold);
             let mut y = 1;
             for (k, what) in &keys {
                 put(buf, a, 0, y, k, bold);
@@ -1206,6 +1249,10 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 y += 1;
             }
             put(buf, a, 0, y + 1, "Drag the dividers to resize. Any key closes this.", fg(DIM));
+            None
+        }
+        Dialog::Agree => {
+            settings::draw_agree(buf, all);
             None
         }
         Dialog::Approve(a) => pipes::draw_approve(app, buf, all, a),
@@ -1226,11 +1273,13 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
             const X: u16 = 14;
             label(buf, 2, Field::Skill, "Skill");
             let mut x = X;
-            for k in Kind::ALL.into_iter().map(Some).chain([None]) {
-                let (text, colour) = match k {
-                    Some(k) => (k.label(), kind_colour(k)),
-                    None => ("None", TEXT),
-                };
+            let kinds: Vec<Option<Kind>> = Kind::all().into_iter().map(Some).chain([None]).collect();
+            let named = |k: Option<Kind>| k.map_or("None".into(), Kind::label);
+            // With too many to fit, start far enough along to show the one that's picked.
+            let on = kinds.iter().position(|k| *k == n.kind).unwrap_or(0);
+            let from = (0..=on).find(|f| kinds[*f..=on].iter().map(|k| width(&named(*k)) + 3).sum::<u16>() <= a.width - X).unwrap_or(on);
+            for k in kinds.into_iter().skip(from) {
+                let (text, colour) = (named(k), k.map_or(TEXT, kind_colour));
                 let style = if k == n.kind { fg(BG).bg(colour).add_modifier(Modifier::BOLD) } else { fg(DIM) };
                 x = put(buf, a, x, 2, &format!(" {text} "), style) + 1;
             }
@@ -1364,6 +1413,8 @@ fn to_256(c: Color) -> Color {
     match c {
         ADDED => return Color::Indexed(22),
         REMOVED => return Color::Indexed(52),
+        ADDED_BLUE => return Color::Indexed(17),
+        REMOVED_ORANGE => return Color::Indexed(58),
         _ => {}
     }
     let (lo, hi) = (r.min(g).min(b), r.max(g).max(b));

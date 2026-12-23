@@ -3,11 +3,12 @@
 //! `cargo test` fails when they no longer match the app. To redraw them:
 //!
 //!     UPDATE_SCREENSHOTS=1 cargo test screenshots
-use crate::app::{App, Button, Dialog, Msg, News, PrTab};
+use crate::app::{App, Button, Dialog, Msg, News, PrTab, SettingRow, Sort};
 use crate::naming::Kind;
 use crate::prs::{Check, Comment, Details, Group, Pr, Remote, Reviewer, Thread};
 use crate::repo;
 use crate::sessions::{Live, Session, Status};
+use crate::settings::{self, Id};
 use crate::term::Term;
 use crate::ui;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -122,7 +123,7 @@ fn check(name: &str, app: &mut App) {
     for _ in 0..2 {
         terminal.draw(|f| ui::draw(app, f, true)).unwrap();
     }
-    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_) | Dialog::Next(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on && app.settings.is_none()) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_) | Dialog::Next(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
     save_or_compare(name, &drawn);
 }
@@ -197,7 +198,7 @@ fn documents_link_to_things_that_exist() {
         let headings = text.lines().filter(|l| l.starts_with('#'));
         headings.map(|l| l.trim_start_matches('#').trim().to_lowercase().replace(' ', "-").chars().filter(|c| c.is_alphanumeric() || "-_".contains(*c)).collect()).collect()
     };
-    for file in ["README.md", "AGENTS.md", "docs/guide.md", "docs/tickets.md", "docs/azure-devops.md", "docs/how-it-works.md"] {
+    for file in ["README.md", "AGENTS.md", "docs/guide.md", "docs/tickets.md", "docs/azure-devops.md", "docs/settings.md", "docs/how-it-works.md"] {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
         let markdown = text.split("](").skip(1).filter_map(|t| t.split_once(')')).map(|(to, _)| to);
         let html = ["href=\"", "src=\""].into_iter().flat_map(|a| text.split(a).skip(1)).filter_map(|t| t.split_once('"')).map(|(to, _)| to);
@@ -1305,4 +1306,140 @@ fn two_taps_of_shift_open_the_menu() {
     assert!(app.dialog.is_none());
     tap(app, shift);
     assert!(matches!(app.dialog, Some(Dialog::Any(_))));
+}
+
+/// Opens the settings, with a plan and an extra session type to show.
+fn with_settings(app: &mut App) {
+    let mut s = (*settings::get()).clone();
+    s.set(Id::Options, Some("--model opus"), false).unwrap();
+    s.set(Id::Chrome, Some("off"), false).unwrap();
+    settings::put_in_use(s);
+    app.prefix = true;
+    press(app, &[KeyCode::Char(',')]);
+}
+
+#[test]
+fn screenshots_settings() {
+    let mut d = demo("settings");
+    with_settings(&mut d.app);
+    check("settings", &mut d.app);
+}
+
+#[test]
+fn screenshots_settings_preview() {
+    let mut d = demo("settings-preview");
+    with_settings(&mut d.app);
+    d.app.settings_preview = true;
+    // On to the ticket folder, past the session types.
+    press(&mut d.app, &[KeyCode::Char(']'), KeyCode::Char(']'), KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Down]);
+    assert_eq!(d.app.settings.as_ref().unwrap().at, SettingRow::Set(Id::PhaseWord));
+    check("settings-preview", &mut d.app);
+}
+
+#[test]
+fn settings_change_what_coded_does() {
+    let mut d = demo("settings-keys");
+    let app = &mut d.app;
+    let text = |t: &str| t.chars().map(KeyCode::Char).collect::<Vec<_>>();
+    let screen = |a: &mut App| {
+        let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+        t.draw(|f| ui::draw(a, f, true)).unwrap();
+        t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+    };
+    let open = |a: &mut App, id| a.show_settings(Some(SettingRow::Set(id)));
+    // A switch, and back to how it was.
+    app.show_settings(None);
+    press(app, &[KeyCode::Enter]);
+    assert!(!settings::get().on(Id::Alerts) && screen(app).contains("1 changed by you"));
+    press(app, &[KeyCode::Char('r')]);
+    assert!(settings::get().on(Id::Alerts) && !screen(app).contains("changed by"));
+    // Typed, with a mistake to put right.
+    open(app, Id::Folder);
+    press(app, &[KeyCode::Enter]);
+    press(app, &[KeyCode::Backspace; 9]);
+    press(app, &text("../x"));
+    press(app, &[KeyCode::Enter]);
+    assert!(screen(app).contains("inside the repository"));
+    press(app, &[KeyCode::Esc]);
+    assert_eq!(settings::get().text(Id::Folder), "docs/work");
+    // A key that would do something elsewhere on the page is only a letter here.
+    open(app, Id::NextPr);
+    press(app, &[KeyCode::Enter]);
+    press(app, &[KeyCode::Backspace; 6]);
+    press(app, &text("/ship {ticket}"));
+    press(app, &[KeyCode::Enter]);
+    assert_eq!(settings::get().text(Id::NextPr), "/ship {ticket}");
+    app.live.get_mut("a").unwrap().background = true;
+    app.work.get_mut("214").unwrap().plan = Some(crate::plan::Plan::read(&PLAN.replace("[ ]", "[x]")));
+    assert_eq!(app.next_step("214").command, "/ship 214");
+    // Without a command there's no next step, and it says where to put one.
+    let mut s = (*settings::get()).clone();
+    s.set(Id::NextPr, Some(""), false).unwrap();
+    settings::put_in_use(s);
+    app.prefix = true;
+    press(app, &[KeyCode::Char('N')]);
+    assert!(app.settings.is_none() && app.dialog.is_none() && app.toast.as_ref().unwrap().0.contains("Settings has it"));
+    // A new type of session, with its colour and command.
+    app.show_settings(Some(SettingRow::AddType));
+    press(app, &[KeyCode::Enter]);
+    press(app, &text("Review"));
+    press(app, &[KeyCode::Enter, KeyCode::Enter]);
+    press(app, &text("code-review"));
+    press(app, &[KeyCode::Enter]);
+    assert_eq!(Kind::from_command("/code-review").map(Kind::label).as_deref(), Some("Review"));
+    app.prefix = true;
+    press(app, &[KeyCode::Char('n')]);
+    assert!(screen(app).contains(" Review "));
+    press(app, &[KeyCode::Esc]);
+    app.show_settings(Some(SettingRow::Type(3)));
+    press(app, &[KeyCode::Char('x')]);
+    assert_eq!(settings::get().types().len(), 3);
+    // The first key.
+    app.toast = None;
+    open(app, Id::Prefix);
+    press(app, &[KeyCode::Right, KeyCode::Esc]);
+    assert!(app.settings.is_none() && screen(app).contains("Ctrl-A then"));
+    app.handle(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL))));
+    assert!(app.prefix);
+    press(app, &[KeyCode::Char('?')]);
+    assert!(screen(app).contains("After Ctrl-A"));
+}
+
+#[test]
+fn settings_are_found_in_the_anything_menu() {
+    let mut d = demo("settings-search");
+    let app = &mut d.app;
+    app.open_any();
+    press(app, &"phase is".chars().map(KeyCode::Char).collect::<Vec<_>>());
+    let Some(Dialog::Any(a)) = &app.dialog else { panic!() };
+    assert_eq!((a.shown[a.at].name.as_str(), a.shown[a.at].place.as_str()), ("A phase is called", "Phase"));
+    press(app, &[KeyCode::Enter]);
+    assert_eq!(app.settings.as_ref().unwrap().at, SettingRow::Set(Id::PhaseWord));
+    // From the page, only settings. Going anywhere else closes it.
+    press(app, &[KeyCode::Char('/')]);
+    assert!(matches!(&app.dialog, Some(Dialog::Any(a)) if a.shown.len() == settings::ALL.len() + 4 && a.shown.iter().all(|f| f.sort == Sort::Setting)));
+    press(app, &[KeyCode::Tab]);
+    press(app, &"tidy up".chars().map(KeyCode::Char).collect::<Vec<_>>());
+    press(app, &[KeyCode::Enter]);
+    assert!(app.settings.is_none());
+}
+
+/// Every setting's page and preview, at every size, with every choice.
+#[test]
+fn settings_and_previews_fit_any_window() {
+    let mut d = demo("settings-sizes");
+    let app = &mut d.app;
+    for (w, h) in [(60, 14), (90, 24), (120, 30), (200, 60)] {
+        for preview in [false, true] {
+            app.settings_preview = preview;
+            app.show_settings(None);
+            for _ in 0..40 {
+                press(app, &[KeyCode::Down]);
+                let row = app.settings.as_ref().unwrap().at;
+                let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+                t.draw(|f| ui::draw(app, f, true)).unwrap();
+                assert!(app.settings.as_ref().unwrap().drawn.iter().any(|(_, r)| *r == row), "{row:?} isn't on screen at {w}x{h}");
+            }
+        }
+    }
 }

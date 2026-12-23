@@ -102,7 +102,7 @@ pub struct Pipes {
     /// Bring the run into view at the next drawing.
     pub follow_run: bool,
     pub(super) jobs: Option<(Sender<PipeJob>, Sender<PipeJob>)>,
-    asked: Option<Instant>,
+    pub(super) asked: Option<Instant>,
     opened_at: Option<Instant>,
     /// Approvals you've been told about.
     told: Option<HashSet<String>>,
@@ -363,7 +363,7 @@ impl App {
             }
         }
         let looking = self.focused && p.on;
-        if self.alerts && !looking && let Some((run, stage)) = new.first() {
+        if set::get().on(Id::Alerts) && set::get().on(Id::Approvals) && !looking && let Some((run, stage)) = new.first() {
             let number = p.recent.iter().find(|r| r.id == *run).map_or(String::new(), |r| r.number.clone());
             let more = if new.len() > 1 { format!(" and {} more", new.len() - 1) } else { String::new() };
             alerts::notify(&format!("{stage}{more}"), &format!("Run {number} needs your approval"));

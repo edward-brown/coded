@@ -165,7 +165,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     let about = about.max_by_key(|s| s.kind.is_some()).map_or(String::new(), |s| s.about.clone());
     let x = put(buf, title, 0, 0, &format!("{} ", t.id), fg(DIM));
     let x = put(buf, title, x, 0, &about, fg(WHITE).add_modifier(Modifier::BOLD));
-    let folder = app.work.get(&t.id).and_then(|w| w.folder.file_name()).map_or(String::new(), |f| format!("docs/work/{}", f.to_string_lossy()));
+    let folder = app.work.get(&t.id).and_then(|w| w.folder.file_name()).map_or(String::new(), |f| format!("{}/{}", set::get().text(Id::Folder), f.to_string_lossy()));
     if x + 2 + width(&folder) <= title.width {
         put_right(buf, title, 0, &folder, fg(DIM));
     }

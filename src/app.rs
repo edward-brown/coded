@@ -6,6 +6,7 @@ mod outbox;
 mod pipes;
 mod prs;
 mod replies;
+mod settings;
 mod ticket;
 
 use crate::files::Tree;
@@ -20,6 +21,7 @@ use crate::prs::Remote;
 use crate::review::{self, At, Branch, Note, Review};
 use crate::repo::{self, Change, Worktree};
 use crate::sessions::{self, Live, Session, Status};
+use crate::settings::{self as set, Id};
 use crate::since::Reply;
 use crate::term::{Prompt, Term};
 use crate::tidy::{self, Candidate, State};
@@ -39,7 +41,8 @@ pub use any::{Any, FILTERS, Go, Sort};
 pub use pipes::{Approve, LogRow, PipeNews, PipeTab, Pipes};
 #[cfg(test)]
 pub use pipes::Overview;
-pub use prs::{News, PrTab, Prs, REVIEW_SKILL};
+pub use prs::{News, PrTab, Prs, review_command};
+pub use settings::{Page, Row as SettingRow, rows as setting_rows};
 pub use chats::Chats;
 pub use next::{Act, Next};
 use outbox::Outgoing;
@@ -138,6 +141,8 @@ pub enum Dialog {
     Approve(Approve),
     Vote { at: usize, confirming: bool, sending: bool },
     Help,
+    /// The repository has commands of its own for Claude to run.
+    Agree,
     Quit,
 }
 
@@ -178,7 +183,7 @@ impl Field {
 impl NewSession {
     fn new(worktrees: &[Worktree]) -> Self {
         let mut n = Self {
-            kind: Some(Kind::Research),
+            kind: Kind::all().first().copied(),
             ticket: String::new(),
             description: String::new(),
             places: vec![],
@@ -192,7 +197,11 @@ impl NewSession {
 
     fn ticket_changed(&mut self, worktrees: &[Worktree]) {
         let existing = naming::worktree_for(&self.ticket, worktrees).map(|w| Place::Existing(w.path.clone()));
-        self.places = existing.into_iter().chain([Place::NewWorktree, Place::Main]).collect();
+        let mut new = [Place::NewWorktree, Place::Main];
+        if set::get().is(Id::StartIn, set::MAIN_FOLDER) {
+            new.reverse();
+        }
+        self.places = existing.into_iter().chain(new).collect();
         self.place = 0;
     }
 
@@ -204,15 +213,15 @@ impl NewSession {
 
     /// "214 - Gift cards - Plan", leaving out whatever is missing.
     pub fn title(&self) -> String {
-        let kind = self.kind.map_or("", Kind::label);
-        [self.ticket.as_str(), self.about(), kind].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" - ")
+        let kind = self.kind.map_or(String::new(), Kind::label);
+        [self.ticket.as_str(), self.about(), kind.as_str()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" - ")
     }
 
     fn change(&mut self, forward: bool) {
         let turn = |at: usize, len: usize| if forward { (at + 1) % len } else { (at + len - 1) % len };
         match self.field {
             Field::Skill => {
-                let all: Vec<Option<Kind>> = Kind::ALL.into_iter().map(Some).chain([None]).collect();
+                let all: Vec<Option<Kind>> = Kind::all().into_iter().map(Some).chain([None]).collect();
                 let at = all.iter().position(|k| *k == self.kind).unwrap_or(0);
                 self.kind = all[turn(at, all.len())];
             }
@@ -450,6 +459,10 @@ pub struct App {
     open_tickets: std::collections::HashSet<String>,
     /// How far each ticket has got.
     pub work: HashMap<String, Work>,
+    /// The settings are open, in front of everything else.
+    pub settings: Option<Page>,
+    /// Show what the setting you're on does.
+    pub settings_preview: bool,
     /// The ticket whose page is open. Files and changes you open from it are in front.
     pub ticket: Option<Ticket>,
     pub file: Option<FileView>,
@@ -468,7 +481,6 @@ pub struct App {
     pub frame: usize,
     /// A short message in the bottom bar.
     pub toast: Option<(String, Instant)>,
-    pub alerts: bool,
     /// What to highlight in the open file.
     pub find: String,
     /// The main pane as last drawn, to find paths under the mouse.
@@ -505,9 +517,8 @@ impl App {
         let diffs = spawn_differ(tx.clone());
         let mut app = Self::idle(worktrees, extra_args, tx, watch);
         app.diffs = Some(diffs);
-        app.prs.remote = Remote::of(&app.root);
-        app.prs.jobs = app.prs.remote.clone().map(|r| prs::spawn_worker(app.root.clone(), r, app.tx.clone()));
-        app.pipes.jobs = app.prs.remote.clone().map(|r| pipes::spawn_pipes(app.root.clone(), r, app.tx.clone()));
+        app.show_source = set::get().is(Id::Markdown, set::SOURCE);
+        app.use_azure();
         app.watch_current();
         (app, rx)
     }
@@ -545,6 +556,8 @@ impl App {
             follow: false,
             open_tickets: std::collections::HashSet::new(),
             work: HashMap::new(),
+            settings: None,
+            settings_preview: false,
             ticket: None,
             file: None,
             focus: Focus::Main,
@@ -559,7 +572,6 @@ impl App {
             hide_side: false,
             frame: 0,
             toast: None,
-            alerts: true,
             find: String::new(),
             main_text: vec![],
             focused: true,
@@ -627,7 +639,7 @@ impl App {
     /// Claude stopped on a question lately, and you haven't answered. It isn't stuck, unlike `Status::Asking`.
     pub fn wants_reply(&self, s: &Session) -> bool {
         let over = self.work.get(&s.ticket).is_some_and(|w| w.merged);
-        s.asked.is_some() && !s.archived && !over && matches!(self.status(&s.id), Status::Ready | Status::Closed) && now() - s.last_active < WANTS_REPLY
+        s.asked.is_some() && set::get().on(Id::Questions) && !s.archived && !over && matches!(self.status(&s.id), Status::Ready | Status::Closed) && now() - s.last_active < WANTS_REPLY
     }
 
     /// Working, or waiting for you.
@@ -720,7 +732,7 @@ impl App {
         // A pull request's changes only move when its commits do.
         if !self.prs.on && (self.side == Side::Changes || self.reviewing) {
             let w = self.worktree();
-            let scope = self.reviews.get(&w).map_or(Scope::Branch, |r| r.scope);
+            let scope = self.reviews.get(&w).map_or_else(|| self.first_scope(), |r| r.scope);
             let reply = self.reply().filter(|_| scope == Scope::SinceReply).cloned();
             if scope == Scope::SinceReply && reply.is_none() {
                 let _ = self.tx.send(Msg::Diffs(w, scope, vec![]));
@@ -732,7 +744,18 @@ impl App {
 
     pub fn review(&mut self) -> &mut Review {
         let w = self.worktree();
-        self.reviews.entry(w).or_insert_with(Review::new)
+        let scope = self.first_scope();
+        let r = self.reviews.entry(w).or_insert_with(|| Review::on(scope));
+        // The same folder may have been looked at as a worktree, which can be compared in other ways.
+        if self.prs.on && matches!(r.scope, Scope::Uncommitted | Scope::SinceReply) {
+            (r.scope, r.loaded) = (scope, false);
+        }
+        r
+    }
+
+    /// Which changes to show first.
+    fn first_scope(&self) -> Scope {
+        if self.prs.on { Scope::Branch } else { opening_scope() }
     }
 
     /// Compares the current worktree and waits for it.
@@ -853,7 +876,8 @@ impl App {
                 self.want_diffs();
             }
             Msg::Diffs(w, scope, files) => {
-                let r = self.reviews.entry(w.clone()).or_insert_with(Review::new);
+                let first = self.first_scope();
+                let r = self.reviews.entry(w.clone()).or_insert_with(|| Review::on(first));
                 if r.scope == scope {
                     let first = !r.loaded;
                     r.set_files(files, &self.seen);
@@ -1033,9 +1057,10 @@ impl App {
 
     /// Tells you when a session stops working, unless you're looking at it.
     fn alert(&self, was: &HashMap<String, Live>) {
-        for (id, l) in self.live.iter().filter(|_| self.alerts) {
+        let wanted = set::get().on(Id::Alerts);
+        for (id, l) in self.live.iter().filter(|_| wanted) {
             let stopped = l.status != Status::Working && was.get(id).is_some_and(|w| w.status == Status::Working);
-            let looking = self.focused && !self.pipes.on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
+            let looking = self.focused && self.settings.is_none() && !self.pipes.on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
             if stopped
                 && !looking
                 && let Some(s) = self.all.iter().find(|s| &s.id == id)
@@ -1051,6 +1076,9 @@ impl App {
 
     /// Something on screen is moving, so it needs drawing again soon.
     pub fn animating(&self) -> bool {
+        if self.settings.is_some() || !set::get().on(Id::Spinner) {
+            return false;
+        }
         if self.pipes.on {
             return self.pipes.moving();
         }
@@ -1201,7 +1229,7 @@ impl App {
 
     fn launch(&mut self, id: String, mut args: Vec<String>, dir: &Path) {
         let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
-        args.splice(at..at, self.extra_args.iter().cloned());
+        args.splice(at..at, claude_options(&self.extra_args));
         self.notes.remove(&id);
         let (tx, key) = (self.tx.clone(), id.clone());
         let pid = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -1247,13 +1275,13 @@ impl App {
         }
         if let Some(command) = command {
             args.extend(["--".into(), command]);
-        } else if let Some(k) = n.kind {
+        } else if let Some(command) = n.kind.and_then(Kind::command) {
             // After "--", so it can't be read as an option's value.
-            args.extend(["--".into(), format!("/{} {}", k.skill(), n.ticket).trim_end().into()]);
+            args.extend(["--".into(), format!("/{command} {}", n.ticket).trim_end().into()]);
         }
         let s = Session {
             id: id.clone(),
-            ticket: n.ticket.clone(),
+            ticket: if set::get().on(Id::Track) { n.ticket.clone() } else { String::new() },
             about: n.about().into(),
             title: if title.is_empty() { "New session".into() } else { title },
             kind: n.kind,
@@ -1400,6 +1428,7 @@ impl App {
 
     /// Called about once a second: picks up edits Claude makes to the file on screen.
     pub fn tick(&mut self) {
+        self.notice_settings();
         self.send_waiting();
         self.tick_prs();
         self.tick_pipes();
@@ -1436,13 +1465,17 @@ impl App {
             Some(Dialog::Approve(a)) if a.typing => a.comment.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             Some(Dialog::New(n)) if n.field == Field::Description => n.description.extend(text.chars().filter(|c| !c.is_control())),
             Some(Dialog::New(n)) => {
-                n.ticket = text.chars().filter(char::is_ascii_digit).take(7).collect();
+                n.ticket = naming::first_ticket(text).unwrap_or_else(|| {
+                    text.chars().fold(String::new(), |t, c| t.clone() + &naming::ticket_char(&t, c).map(String::from).unwrap_or_default())
+                });
                 n.field = Field::Ticket;
                 n.ticket_changed(&self.worktrees);
             }
             Some(_) => {}
             None => {
-                if self.file.is_none()
+                if self.settings.is_some() {
+                    self.settings_paste(text);
+                } else if self.file.is_none()
                     && !self.pipes.on
                     && !self.reviewing
                     && !self.on_overview()
@@ -1459,17 +1492,20 @@ impl App {
         if self.dialog.is_some() {
             return self.dialog_key(k);
         }
-        let ctrl_g = k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char('g');
+        let first = set::prefix().chars().last().unwrap_or('G').to_ascii_lowercase();
+        let first = k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char(first);
         if std::mem::take(&mut self.prefix) {
-            // Ctrl-G twice sends one to Claude, which uses it for "open in editor".
-            return match ctrl_g {
-                true if self.pipes.on => {}
+            // Twice sends one to Claude, which uses Ctrl-G for "open in editor".
+            return match first {
+                true if self.pipes.on || self.settings.is_some() => {}
                 true => self.pane_key(k),
                 false => self.command(k),
             };
         }
-        if ctrl_g {
+        if first {
             self.prefix = true;
+        } else if self.settings.is_some() {
+            self.settings_key(k);
         } else if self.pipes.on {
             self.pipe_key(k);
         } else if self.focus == Focus::Files {
@@ -1480,8 +1516,11 @@ impl App {
     }
 
     pub fn command(&mut self, k: KeyEvent) {
+        if !matches!(k.code, KeyCode::Char(' ' | ',' | 'm' | '?' | 'q')) {
+            self.settings = None;
+        }
         // Most of these are about sessions, so go back to them first.
-        if self.pipes.on && !matches!(k.code, KeyCode::Char(' ' | 'l' | 'b' | 'm' | '?' | 'q' | 't')) {
+        if self.pipes.on && !matches!(k.code, KeyCode::Char(' ' | ',' | 'l' | 'b' | 'm' | '?' | 'q' | 't')) {
             self.leave_pipes();
         }
         match k.code {
@@ -1530,6 +1569,7 @@ impl App {
             }
             KeyCode::Char('t') => self.tidy(),
             KeyCode::Char('x') => self.toggle_all_tickets(),
+            KeyCode::Char(',') => self.show_settings(None),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Char('a') => {
                 self.show_archived = !self.show_archived;
@@ -1543,7 +1583,7 @@ impl App {
             }
             KeyCode::Char('p') => self.toggle_source(),
             KeyCode::Char('m') => self.mouse = !self.mouse,
-            KeyCode::Char('q') if self.terms.is_empty() => self.quit = true,
+            KeyCode::Char('q') if self.can_just_quit() => self.quit = true,
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
             _ => {}
         }
@@ -1587,10 +1627,11 @@ impl App {
         let size = |k: &str| v[k].as_u64().map(|n| n.min(1000) as u16);
         (self.side_width, self.list_height) = (size("side_width"), size("list_height"));
         self.hide_side = v["hide_side"] == true;
+        self.settings_preview = v["settings_preview"] == true;
     }
 
     fn save_layout(&self) {
-        let v = serde_json::json!({"side_width": self.side_width, "list_height": self.list_height, "hide_side": self.hide_side});
+        let v = serde_json::json!({"side_width": self.side_width, "list_height": self.list_height, "hide_side": self.hide_side, "settings_preview": self.settings_preview});
         if let Some(f) = Self::layout_file() {
             let _ = f.parent().map(std::fs::create_dir_all);
             let _ = std::fs::write(f, v.to_string());
@@ -1801,7 +1842,8 @@ impl App {
         self.reviewing = true;
         self.file = None;
         let (w, height) = (self.worktree(), self.areas.main.height as usize);
-        let r = self.reviews.entry(w).or_insert_with(Review::new);
+        let scope = self.first_scope();
+        let r = self.reviews.entry(w).or_insert_with(|| Review::on(scope));
         step(r, &self.seen);
         r.follow_cursor(height);
     }
@@ -1938,6 +1980,10 @@ impl App {
                 KeyCode::Char('n') => self.dialog = None,
                 _ => {}
             },
+            Some(Dialog::Agree) => match k.code {
+                KeyCode::Char(c @ ('y' | 'n')) => self.agree(c == 'y'),
+                _ => {}
+            },
             Some(Dialog::New(n)) => match k.code {
                 KeyCode::Enter => {
                     if let Some(Dialog::New(n)) = self.dialog.take() {
@@ -1957,7 +2003,7 @@ impl App {
                 }
                 KeyCode::Char(c) if n.field == Field::Description && !ctrl => n.description.push(c),
                 // Typing a number anywhere else means the ticket.
-                KeyCode::Char(c) if c.is_ascii_digit() && n.ticket.len() < 7 => {
+                KeyCode::Char(c) if !ctrl && let Some(c) = naming::ticket_char(&n.ticket, c) => {
                     n.field = Field::Ticket;
                     n.ticket.push(c);
                     n.ticket_changed(&self.worktrees);
@@ -1970,7 +2016,8 @@ impl App {
                     if w.text().is_empty() {
                         self.dialog = None;
                     } else if let Some(Dialog::Comment(w)) = self.dialog.take() {
-                        self.finish_comment(w, k.code == KeyCode::Tab);
+                        let keeps = set::get().is(Id::CommentEnter, set::KEEPS);
+                        self.finish_comment(w, (k.code == KeyCode::Tab) != keeps);
                     }
                 }
                 _ => w.key(k),
@@ -2071,6 +2118,9 @@ impl App {
     fn mouse(&mut self, m: MouseEvent) {
         if self.dialog.is_some() {
             return;
+        }
+        if self.settings.is_some() {
+            return self.settings_mouse(m);
         }
         let at = (m.column, m.row).into();
         let Areas { sessions, files, main, divider, split } = self.areas;
@@ -2387,6 +2437,26 @@ fn spawn_differ(tx: Sender<Msg>) -> Sender<(PathBuf, Scope, Option<Reply>)> {
     ask
 }
 
+/// The scope that worktrees start on.
+fn opening_scope() -> Scope {
+    match set::get().text(Id::OpenChanges).as_str() {
+        set::NOT_COMMITTED => Scope::Uncommitted,
+        set::SINCE_REPLY => Scope::SinceReply,
+        _ => Scope::Branch,
+    }
+}
+
+/// Your options for every claude: from the settings, then the command line. Chrome too, unless they say.
+pub fn claude_options(given: &[String]) -> Vec<String> {
+    let s = set::get();
+    let mut all = set::split_options(&s.text(Id::Options)).unwrap_or_default();
+    all.extend_from_slice(given);
+    if !all.iter().any(|a| a == "--chrome" || a == "--no-chrome") {
+        all.push(if s.on(Id::Chrome) { "--chrome" } else { "--no-chrome" }.into());
+    }
+    all
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -2411,6 +2481,18 @@ fn slug(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_get_your_options_and_chrome_unless_you_say() {
+        let options = |given: &[&str]| claude_options(&given.iter().map(|a| a.to_string()).collect::<Vec<_>>()).join(" ");
+        assert_eq!(options(&[]), "--chrome");
+        assert_eq!(options(&["--no-chrome"]), "--no-chrome");
+        let mut s = (*set::get()).clone();
+        s.set(Id::Options, Some("--model opus"), false).unwrap();
+        s.force(Id::Chrome, false, "--no-chrome");
+        set::put_in_use(s);
+        assert_eq!(options(&["--verbose"]), "--model opus --verbose --no-chrome");
+    }
 
     #[test]
     fn makes_folder_names() {

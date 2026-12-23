@@ -12,6 +12,7 @@
   <a href="docs/guide.md">Guide</a> ·
   <a href="docs/tickets.md">Tickets</a> ·
   <a href="docs/azure-devops.md">Azure DevOps</a> ·
+  <a href="docs/settings.md">Settings</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -107,8 +108,9 @@ Review pull requests with your team's comments beside the code, then watch the p
 
 ## Good to know
 
-- **It suits how I work.** The ticket features expect plans in `docs/work` and the names of my own skills. You can
-  [change the names](docs/tickets.md#session-names), and the rest works without them.
+- **It starts out set up for how I work.** The ticket features expect plans in `docs/work` and the names of my own
+  skills. <kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>,</kbd> opens [the settings](docs/settings.md), where you can change them to yours or
+  turn them off.
 - **Pull requests and pipelines are Azure DevOps only.** They don't show up for other repositories.
 - **Quitting ends the sessions it opened.** You can pick them up again next time.
 - **It relies on some undocumented files.** Claude Code's session files can change, so names or worktrees may go
@@ -120,6 +122,7 @@ Review pull requests with your team's comments beside the code, then watch the p
 
 - [Guide](docs/guide.md): everything it does, and every key
 - [Tickets and plans](docs/tickets.md): progress, the next step and session names
+- [Settings](docs/settings.md): what you can change, for yourself or a whole team
 - [Azure DevOps](docs/azure-devops.md): pull requests and pipelines
 - [How it works](docs/how-it-works.md): what it reads and writes, and working on the code
 

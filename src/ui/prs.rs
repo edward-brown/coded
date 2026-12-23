@@ -1,6 +1,6 @@
 //! Drawing pull requests: the list, the overview and the vote.
 use super::*;
-use crate::app::{PrTab, REVIEW_SKILL};
+use crate::app::{PrTab, review_command};
 use crate::markdown::{self, Row as TextRow};
 use crate::prs::{Check, Details, Group, Pr, Thread, Vote, vote_name};
 use crate::viewer::Marks;
@@ -239,7 +239,7 @@ fn overview_rows(app: &App, p: &Pr, width: usize) -> Vec<TextRow> {
         rows.push(row);
         label = "";
     }
-    let plan = app.reviews.get(&app.worktree()).and_then(|r| r.files.iter().find(|f| f.path.starts_with("docs/work") && f.path.ends_with("plan.md")));
+    let plan = app.reviews.get(&app.worktree()).and_then(|r| r.files.iter().find(|f| f.path.starts_with(set::get().text(Id::Folder)) && f.path.ends_with(set::get().text(Id::PlanFile))));
     if let Some(f) = plan {
         rows.push(fact("Plan", vec![said(TEAL, f.path.to_string_lossy().into())]));
     }
@@ -300,7 +300,11 @@ pub fn draw_no_session(app: &App, buf: &mut Buffer, area: Rect) {
         put(buf, area, 1, 1, "Checking out this pull request in its own worktree", fg(DIM));
         return;
     }
-    put(buf, area, 1, 1, &format!("Press Enter to have Claude review this with /{REVIEW_SKILL}."), fg(TEXT));
+    let what = match review_command(p.id) {
+        c if c.is_empty() => "Press Enter to start a session on this.".into(),
+        c => format!("Press Enter to have Claude review this with {}.", c.split(' ').next().unwrap_or("")),
+    };
+    put(buf, area, 1, 1, &what, fg(TEXT));
     put(buf, area, 1, 3, "It gets its own worktree, so nothing you're working on moves.", fg(DIM));
 }
 

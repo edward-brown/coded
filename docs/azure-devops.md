@@ -25,7 +25,7 @@ lines.
 | --- | --- |
 | Tab | next tab: Overview, Changes, Claude |
 | `]`, `[` | next and previous pull request. In Changes, the next and previous file |
-| `r` | have Claude review it with `/cs-pr-review` |
+| `r` | have Claude review it with `/cs-pr-review`, or [your own command](settings.md) |
 | `S` | hand your comments to Claude to post |
 | `V` | vote. It asks you to confirm |
 | `u` | switch between everything and what's new since you last looked |

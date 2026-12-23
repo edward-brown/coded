@@ -3,7 +3,7 @@ use crate::diff::{self, FileDiff, Item, Kind, Scope, What};
 use crate::files::tree_order;
 use crate::follow::{self, Change, Found};
 use crate::prs::Thread;
-use crate::ui::{DIM, GREEN, RED, WHITE};
+use crate::ui::{DIM, GREEN, WHITE, change_colours};
 use crate::viewer::{self, Line, TEXT, clean};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -103,8 +103,12 @@ pub struct Review {
 
 impl Review {
     pub fn new() -> Self {
+        Self::on(Scope::Branch)
+    }
+
+    pub fn on(scope: Scope) -> Self {
         Self {
-            scope: Scope::Branch,
+            scope,
             loaded: false,
             files: vec![],
             notes: vec![],
@@ -640,7 +644,7 @@ fn note_rows(note: &Note, at: At, width: usize) -> impl Iterator<Item = Row> {
         // The first row says who and when, which moves on without the rows being built again.
         rows.push(vec![]);
         rows.extend(words(&note.text, width.saturating_sub(4).max(10)).into_iter().map(|l| vec![(WHITE, l)]));
-        for (lines, sign, colour) in note.now.iter().flat_map(|f| [(&f.old, "- ", RED), (&f.new, "+ ", GREEN)]) {
+        for (lines, sign, colour) in note.now.iter().flat_map(|f| [(&f.old, "- ", change_colours().1.0), (&f.new, "+ ", change_colours().0.0)]) {
             let indent = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
             rows.extend(lines.iter().take(MOST_CHANGED).map(|l| vec![(colour, format!("{sign}{}", short(l.get(indent..).unwrap_or(""), width.saturating_sub(6))))]));
             if lines.len() > MOST_CHANGED {

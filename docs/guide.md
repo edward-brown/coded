@@ -1,7 +1,7 @@
 # Guide
 
 Everything coded does, and every key. For tickets, see [Tickets and plans](tickets.md). For pull requests and
-pipelines, see [Azure DevOps](azure-devops.md).
+pipelines, see [Azure DevOps](azure-devops.md). For what you can change, see [Settings](settings.md).
 
 - [Keys](#keys)
 - [Options](#options)
@@ -44,13 +44,16 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | `a` | show or hide archived sessions |
 | `p` | switch a Markdown file between preview and source |
 | `m` | hand the mouse back to the terminal, to select text |
+| `,` | [settings](settings.md) |
 | `?` | list all the keys |
 | `q` | quit |
 
-Ctrl-G twice sends one Ctrl-G to Claude. Drag the dividers to resize the panes. coded remembers the
+Ctrl-G twice sends one Ctrl-G to Claude. If something else uses it, [settings](settings.md) has other keys to pick from. Drag the dividers to resize the panes. coded remembers the
 sizes.
 
 ## Options
+
+These are for one run. To have them every time, use the [settings](settings.md).
 
 | Option | Does |
 | --- | --- |
@@ -62,7 +65,7 @@ sizes.
 **Chrome.** Sessions start with `--chrome`, so you can ask Claude to open and control your browser. It needs
 the [Claude in Chrome extension](https://code.claude.com/docs/en/chrome), and `/chrome` in a session shows
 whether it's connected. The browser tools take up some of each session's context, so `coded --no-chrome`
-leaves them out.
+leaves them out, or you can turn it off in the settings.
 
 ## The session list
 
@@ -92,9 +95,9 @@ leaves them out.
 
 ![The new session form, with a skill, a ticket and where to start](screenshots/new-session.svg)
 
-Pick a skill, type the ticket number and press Enter. Claude starts with that skill straight away.
+Pick a [session type](settings.md#session-types), type the ticket number and press Enter. Claude starts with that type's command straight away.
 
-- If the ticket already has a worktree, the session starts there. Otherwise it gets a new one. **Where**
+- If the ticket already has a worktree, the session starts there. Otherwise it gets a new one, or uses the main folder if you've chosen that in the settings. **Where**
   changes that.
 - The description names the session and its worktree. It's filled in for you if the ticket has a
   folder in `docs/work`.
@@ -106,8 +109,8 @@ it. If Claude finished on a question, the notification says what it is. `coded -
 
 ## The anything menu
 
-Ctrl-G Space searches everything at once: sessions, pull requests, pipelines, files, text inside files and
-actions.
+Ctrl-G Space searches everything at once: sessions, pull requests, pipelines, files, text inside files, actions
+and settings.
 
 ![Searching for "gift" finds a session, a pull request, files and lines of text](screenshots/anything.svg)
 
@@ -120,9 +123,7 @@ actions.
 - The first time you open it, it fetches your pull requests and pipelines so it can search them.
 
 **Tapping Shift twice.** Start coded with `--double-shift` to open the menu that way too. To always have it,
-add this to `~/.zshrc`:
-
-    alias coded='coded --double-shift'
+turn it on under **Keys** in the [settings](settings.md) and restart coded.
 
 - Your terminal has to support the Kitty keyboard protocol. coded tells you if it doesn't.
 - To see Shift, coded asks the terminal to report every key. It then can't see characters you type with
@@ -232,7 +233,7 @@ Select some lines in a file, or go to a line in **Changes**, then press Enter. A
 ![Writing a comment under the two lines it's about, in the changes](screenshots/writing.svg)
 
 - Enter sends it to Claude straight away, with the file, line numbers and first line. You stay where you
-  are, so you can carry on reading.
+  are, so you can carry on reading. The settings can swap this with Tab.
 - Tab keeps it beside the code in **Changes** instead. `S` sends everything you've kept in one message.
   Comments you haven't sent are lost if you quit.
 - Ctrl-J starts a new line. Alt-Enter and Shift-Enter do too, in terminals that report them.

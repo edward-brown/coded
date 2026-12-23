@@ -1,12 +1,11 @@
-//! Reads how far a ticket has got from its folder in `docs/work`.
+//! Reads how far a ticket has got from its folder, usually in `docs/work`.
 use crate::naming;
 use crate::repo::{self, Worktree, git};
 use crate::sessions::Session;
+use crate::settings::{self, Id};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-const FOLDER: &str = "docs/work";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
@@ -80,6 +79,8 @@ impl Plan {
 
     pub fn read(text: &str) -> Plan {
         let mut plan = Plan::default();
+        let s = settings::get();
+        let (word, done) = (s.text(Id::PhaseWord), s.text(Id::DoneWord));
         let (mut section, mut fenced, mut checks) = (String::new(), false, false);
         // Lines that carry on from the one above belong to it.
         let mut in_phase = false;
@@ -95,7 +96,7 @@ impl Plan {
             if let Some(heading) = t.strip_prefix('#').map(|h| h.trim_start_matches('#').trim()) {
                 let top = line.starts_with("## ");
                 checks = false;
-                if let Some((id, name)) = phase(heading) {
+                if let Some((id, name)) = phase(heading, &word) {
                     plan.phases.push(Phase { id: id.into(), name: plain(name), line: n + 1, ..Phase::default() });
                     in_phase = true;
                 } else if top {
@@ -107,7 +108,7 @@ impl Plan {
                 continue;
             }
             if plan.approved.is_none() && !in_phase {
-                plan.approved = status(t);
+                plan.approved = status(t, &done);
             }
             let item = t.strip_prefix("- ").or_else(|| t.strip_prefix("* "));
             if in_phase && let Some(p) = plan.phases.last_mut() {
@@ -143,14 +144,14 @@ impl Plan {
 }
 
 /// "Phase 1b: Redact tokens" is `("1b", "Redact tokens")`.
-fn phase(heading: &str) -> Option<(&str, &str)> {
-    let rest = heading.strip_prefix("Phase ")?;
+fn phase<'a>(heading: &'a str, word: &str) -> Option<(&'a str, &'a str)> {
+    let rest = heading.strip_prefix(word)?.strip_prefix(' ')?;
     let (id, name) = rest.split_once([':', '—', '–'])?;
     (id.starts_with(|c: char| c.is_ascii_digit()) && id.trim().len() <= 4).then(|| (id.trim(), name.trim()))
 }
 
 /// Reads "| Status | **Approved** 2026-12-18 by Ed |" or "Status: Approved by Ed".
-fn status(line: &str) -> Option<String> {
+fn status(line: &str, word: &str) -> Option<String> {
     let said = match line.strip_prefix('|') {
         Some(row) => {
             let mut cells = row.splitn(2, '|');
@@ -160,7 +161,7 @@ fn status(line: &str) -> Option<String> {
         None => plain(line).strip_prefix("Status:")?.to_string(),
     };
     let said = plain(&said);
-    let start = said.get(..8).filter(|s| s.eq_ignore_ascii_case("approved"))?.len();
+    let start = said.get(..word.len()).filter(|s| s.eq_ignore_ascii_case(word))?.len();
     // The first sentence. The rest is history.
     let rest = said[start..].split(". ").next().unwrap_or("").trim().trim_end_matches('.');
     Some(rest.replacen("By ", "by ", 1))
@@ -194,6 +195,8 @@ pub struct Tracker {
     read: HashMap<PathBuf, (SystemTime, Plan)>,
     /// The main branch's commit, and the plans there by folder name.
     main: (String, HashMap<String, Option<Plan>>),
+    /// The settings that decided what was read, and how.
+    under: [String; 4],
 }
 
 impl Tracker {
@@ -201,14 +204,21 @@ impl Tracker {
     pub fn look(&mut self, worktrees: &[Worktree], sessions: &[Session]) -> HashMap<String, Work> {
         let mut found = HashMap::new();
         let Some(root) = worktrees.first() else { return found };
+        let s = settings::get();
+        let under = [Id::Folder, Id::PlanFile, Id::PhaseWord, Id::DoneWord].map(|id| s.text(id));
+        if self.under != under {
+            *self = Tracker { under, ..Tracker::default() };
+        }
+        let [base, plan_file, ..] = self.under.clone();
+        let research_file = s.text(Id::ResearchFile);
         let folders = |dir: &Path| -> Vec<String> {
-            let entries = std::fs::read_dir(dir.join(FOLDER)).into_iter().flatten().flatten();
+            let entries = std::fs::read_dir(dir.join(&base)).into_iter().flatten().flatten();
             entries.map(|e| e.file_name().to_string_lossy().into_owned()).collect()
         };
         let all: Vec<(&Path, Vec<String>)> = worktrees.iter().map(|w| (w.path.as_path(), folders(&w.path))).collect();
         let head = repo::main_commit(&root.path).unwrap_or_default();
         if self.main.0 != head {
-            let names = git(&root.path, &["ls-tree", "--name-only", &format!("{head}:{FOLDER}")]).unwrap_or_default();
+            let names = git(&root.path, &["ls-tree", "--name-only", &format!("{head}:{base}")]).unwrap_or_default();
             let names = String::from_utf8_lossy(&names).lines().map(|n| (n.to_string(), None)).collect();
             self.main = (head, names);
         }
@@ -220,26 +230,26 @@ impl Tracker {
             // Its own worktree wins a tie, then wherever its sessions work.
             let own = naming::worktree_for(&s.ticket, worktrees).map(|w| w.path.as_path());
             let theirs = sessions.iter().filter(|o| o.ticket == s.ticket).map(|o| o.worktree.as_path());
-            let named = |n: &&String| naming::leading_ticket(n) == Some(&s.ticket);
+            let named = |n: &&String| naming::leading_ticket(n).as_deref() == Some(s.ticket.as_str());
             let copies = own.into_iter().chain(theirs).chain(worktrees.iter().map(|w| w.path.as_path())).filter_map(|p| {
                 let (_, names) = all.iter().find(|(w, _)| *w == p)?;
-                Some(p.join(FOLDER).join(names.iter().find(named)?))
+                Some(p.join(&base).join(names.iter().find(named)?))
             });
             let mut place: Option<(usize, PathBuf)> = None;
             for folder in copies {
-                let ticks = self.read(&folder.join("plan.md")).map_or(0, |p| p.phases.iter().flat_map(|p| &p.tasks).filter(|t| t.0).count());
+                let ticks = self.read(&folder.join(&plan_file)).map_or(0, |p| p.phases.iter().flat_map(|p| &p.tasks).filter(|t| t.0).count());
                 if place.as_ref().is_none_or(|(most, _)| ticks > *most) {
                     place = Some((ticks, folder));
                 }
             }
             let place = place.map(|(_, folder)| folder);
             let there = self.main_plan(&root.path, &s.ticket);
-            let Some(folder) = place.or_else(|| there.as_ref().map(|(name, _)| root.path.join(FOLDER).join(name))) else { continue };
-            let here = self.read(&folder.join("plan.md"));
+            let Some(folder) = place.or_else(|| there.as_ref().map(|(name, _)| root.path.join(&base).join(name))) else { continue };
+            let here = self.read(&folder.join(&plan_file));
             let on_main = there.as_ref().is_some_and(|(_, p)| *p != Plan::default());
             // A worktree left behind by an earlier phase is out of date, but one with more phases is new work.
             let merged = there.filter(|(_, p)| p.finished() && here.as_ref().is_none_or(|h| h.phases.len() <= p.phases.len())).map(|(_, p)| p);
-            let work = Work { research: folder.join("research.md").is_file(), folder, on_main, merged: merged.is_some(), plan: merged.or(here) };
+            let work = Work { research: folder.join(&research_file).is_file(), folder, on_main, merged: merged.is_some(), plan: merged.or(here) };
             if work.research || work.plan.is_some() {
                 found.insert(s.ticket.clone(), work);
             }
@@ -260,9 +270,10 @@ impl Tracker {
     /// The plan on the main branch, as last fetched, with its folder's name.
     fn main_plan(&mut self, root: &Path, ticket: &str) -> Option<(String, Plan)> {
         let head = &self.main.0;
-        let (name, plan) = self.main.1.iter_mut().find(|(n, _)| naming::leading_ticket(n) == Some(ticket))?;
+        let [base, plan_file, ..] = &self.under;
+        let (name, plan) = self.main.1.iter_mut().find(|(n, _)| naming::leading_ticket(n).as_deref() == Some(ticket))?;
         if plan.is_none() {
-            let text = git(root, &["show", &format!("{head}:{FOLDER}/{name}/plan.md")]).unwrap_or_default();
+            let text = git(root, &["show", &format!("{head}:{base}/{name}/{plan_file}")]).unwrap_or_default();
             *plan = Some(Plan::read(&String::from_utf8_lossy(&text)));
         }
         Some((name.clone(), plan.clone()?))
@@ -382,7 +393,7 @@ mod tests {
         assert_eq!(work(&TEXT.replace("[ ]", "[x]")).stage(Some(4)), Stage::Pr(4));
         let draft = TEXT.replace("[x]", "[ ]").replace("**Approved** 2", "**Draft**. When signed off: **Approved** 2");
         assert_eq!(work(&draft).stage(None), Stage::SignOff);
-        assert_eq!(status("| Status | Approved By Ed 08-12-26|"), Some("by Ed 08-12-26".into()));
+        assert_eq!(status("| Status | Approved By Ed 08-12-26|", "Approved"), Some("by Ed 08-12-26".into()));
         assert_eq!(Work { plan: None, ..work("") }.stage(None), Stage::Researched);
     }
 }

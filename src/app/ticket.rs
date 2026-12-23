@@ -23,7 +23,7 @@ impl App {
 
     /// Its open pull request, if they've been fetched.
     pub fn ticket_pr(&self, ticket: &str) -> Option<&crate::prs::Pr> {
-        let its = |p: &&crate::prs::Pr| p.source.rsplit('/').next().and_then(naming::leading_ticket) == Some(ticket);
+        let its = |p: &&crate::prs::Pr| p.source.rsplit('/').next().and_then(naming::leading_ticket).as_deref() == Some(ticket);
         self.prs.list.iter().flatten().find(its)
     }
 
@@ -64,7 +64,7 @@ impl App {
         let Some(t) = &self.ticket else { return };
         let Some(w) = self.work.get(&t.id) else { return };
         let line = w.plan.as_ref().and_then(|p| p.phases.get(t.at)).map(|p| p.line);
-        let file = w.folder.join(if w.plan.is_some() { "plan.md" } else { "research.md" });
+        let file = w.folder.join(set::get().text(if w.plan.is_some() { Id::PlanFile } else { Id::ResearchFile }));
         if !file.is_file() {
             return self.say("The plan is only on the main branch, so there's no file to open here.");
         }

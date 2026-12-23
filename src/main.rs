@@ -17,6 +17,7 @@ mod review;
 #[cfg(test)]
 mod screenshots;
 mod sessions;
+mod settings;
 mod since;
 mod term;
 mod tidy;
@@ -25,6 +26,7 @@ mod viewer;
 
 use anyhow::{Result, bail};
 use app::{App, Msg};
+use settings::Id;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -52,7 +54,8 @@ Usage: coded [options] [folder] [-- claude options]
   -V, --version     Show the version
 
 Inside, press Ctrl-G and then a key from the bar at the bottom.
-Ctrl-G twice sends one Ctrl-G to Claude.";
+Ctrl-G twice sends one Ctrl-G to Claude. Ctrl-G , opens the settings, where you can
+make these options the usual thing.";
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,14 +63,14 @@ fn main() -> Result<()> {
         let e = args.split_off(i);
         e[1..].to_vec()
     });
-    let (mut folder, mut alerts, mut double_shift, mut chrome) = (None, true, false, true);
+    let (mut folder, mut alerts, mut double_shift, mut chrome) = (None, true, None, true);
     for a in args {
         match a.as_str() {
             "-h" | "--help" => return Ok(println!("{HELP}")),
             "-V" | "--version" => return Ok(println!("coded {}", env!("CARGO_PKG_VERSION"))),
             "--no-alerts" => alerts = false,
             "--no-chrome" => chrome = false,
-            "--double-shift" => double_shift = true,
+            "--double-shift" => double_shift = Some(true),
             a if a.starts_with('-') => bail!("unknown option {a}. See coded --help."),
             _ => folder = Some(PathBuf::from(a)),
         }
@@ -78,15 +81,20 @@ fn main() -> Result<()> {
         Ok(_) => bail!("no worktrees found for {}", folder.display()),
         Err(e) => bail!("{} isn't in a git repository coded can read ({e})", folder.display()),
     };
-    run(worktrees, claude_options(extra.unwrap_or_default(), chrome), alerts, double_shift)
-}
-
-/// Lets every session use Chrome, unless you've said either way yourself.
-fn claude_options(mut extra: Vec<String>, chrome: bool) -> Vec<String> {
-    if !extra.iter().any(|a| a == "--chrome" || a == "--no-chrome") {
-        extra.push(if chrome { "--chrome" } else { "--no-chrome" }.into());
+    let mut s = settings::load(&worktrees[0].path);
+    // These are for this run, whatever the settings say.
+    if !alerts {
+        s.force(Id::Alerts, false, "--no-alerts");
     }
-    extra
+    if !chrome {
+        s.force(Id::Chrome, false, "--no-chrome");
+    }
+    if double_shift.is_some() {
+        s.force(Id::DoubleShift, true, "--double-shift");
+    }
+    let double_shift = s.on(Id::DoubleShift);
+    settings::put_in_use(s);
+    run(worktrees, extra.unwrap_or_default(), double_shift)
 }
 
 fn restore() {
@@ -94,7 +102,7 @@ fn restore() {
     ratatui::restore();
 }
 
-fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>, alerts: bool, double_shift: bool) -> Result<()> {
+fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>, double_shift: bool) -> Result<()> {
     // A panic in a background thread mustn't scribble over the screen.
     let main_thread = std::thread::current().id();
     let hook = std::panic::take_hook();
@@ -117,7 +125,7 @@ fn run(worktrees: Vec<repo::Worktree>, extra: Vec<String>, alerts: bool, double_
         execute!(stdout(), PushKeyboardEnhancementFlags(flags))?;
     }
     execute!(stdout(), EnableBracketedPaste, EnableFocusChange, EnableMouseCapture)?;
-    let result = main_loop(&mut terminal, worktrees, extra, alerts, double_shift && !enhanced);
+    let result = main_loop(&mut terminal, worktrees, extra, double_shift && !enhanced);
     restore();
     result
 }
@@ -126,20 +134,19 @@ fn main_loop(
     terminal: &mut ratatui::DefaultTerminal,
     worktrees: Vec<repo::Worktree>,
     extra: Vec<String>,
-    alerts: bool,
     no_shift: bool,
 ) -> Result<()> {
     const FRAME: Duration = Duration::from_millis(16);
     const TICK: Duration = Duration::from_secs(1);
     const SPIN: Duration = Duration::from_millis(100);
     let (mut app, rx) = App::new(worktrees, extra);
-    app.alerts = alerts;
     app.load_layout();
     app.load_seen();
     app.load_replies();
     app.load_looked();
+    app.greet_settings();
     if no_shift {
-        app.say("This terminal doesn't report Shift on its own. Ctrl-G Space opens the anything menu.");
+        app.say(format!("This terminal doesn't report Shift on its own. {} Space opens the anything menu.", settings::prefix()));
     }
     let tx = app.sender();
     std::thread::spawn(move || {
@@ -189,14 +196,6 @@ fn main_loop(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn sessions_can_use_chrome() {
-        let options = |extra: &[&str], chrome| super::claude_options(extra.iter().map(|a| a.to_string()).collect(), chrome).join(" ");
-        assert_eq!(options(&[], true), "--chrome");
-        assert_eq!(options(&["--model", "opus"], false), "--model opus --no-chrome");
-        assert_eq!(options(&["--no-chrome"], true), "--no-chrome");
-    }
-
     #[test]
     fn changelog_covers_this_version() {
         let newest = include_str!("../CHANGELOG.md").lines().find_map(|l| l.strip_prefix("## ")).unwrap_or("");

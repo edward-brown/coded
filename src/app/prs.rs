@@ -64,8 +64,6 @@ pub struct Prs {
     back: Option<(Option<String>, Side)>,
 }
 
-/// The skill that reviews a pull request.
-pub const REVIEW_SKILL: &str = "cs-pr-review";
 const REFRESH: Duration = Duration::from_secs(120);
 
 impl Prs {
@@ -370,8 +368,9 @@ impl App {
         let (id, dir) = (uuid(), self.pr_folder(pr.id));
         let title = format!("PR {} - {} - Review", pr.id, pr.title);
         let mut args = vec!["--session-id".to_string(), id.clone(), "--name".into(), title.clone()];
-        if review {
-            args.extend(["--".into(), format!("/{REVIEW_SKILL} {}", pr.id)]);
+        let command = review_command(pr.id);
+        if review && !command.is_empty() {
+            args.extend(["--".into(), command]);
         }
         let s = Session {
             id: id.clone(),
@@ -570,6 +569,11 @@ fn posting_request(pr: u64, notes: &[Note]) -> String {
         text += &format!("\n{}. {} {} (\"{}\"): {}\n", i + 1, n.path.display(), n.lines(), n.quote, n.text);
     }
     text
+}
+
+/// What Claude is told to review a pull request with. Empty if you've taken it out of the settings.
+pub fn review_command(id: u64) -> String {
+    set::fill_in(&set::get().text(Id::Review), &[("pr", &id.to_string())])
 }
 
 /// Talks to Azure DevOps and git in the background, one pull request at a time.

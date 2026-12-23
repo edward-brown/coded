@@ -63,10 +63,11 @@ pub fn draw(app: &App, w: &Writing, buf: &mut Buffer) -> Option<Position> {
     for (y, text) in rows.iter().skip(skip).take(shown).enumerate() {
         put(buf, a, 0, 1 + y as u16, text, fg(TEXT));
     }
+    let (enter, tab) = enter_and_tab();
     let keys: &[(&str, &str)] = if app.prs.on {
         &[("Enter", "keep"), ("Ctrl-J", "new line"), ("Esc", "cancel")]
     } else {
-        &[("Enter", "send to Claude"), ("Tab", "keep for later"), ("Ctrl-J", "new line"), ("Esc", "cancel")]
+        &[("Enter", enter), ("Tab", tab), ("Ctrl-J", "new line"), ("Esc", "cancel")]
     };
     let mut x = 0;
     for (key, what) in keys {
@@ -77,6 +78,12 @@ pub fn draw(app: &App, w: &Writing, buf: &mut Buffer) -> Option<Position> {
         x = put(buf, a, x, a.height - 1, what, fg(DIM)) + 3;
     }
     Some(Position::new(a.x + (col as u16).min(a.width.saturating_sub(1)), a.y + 1 + (row - skip) as u16))
+}
+
+/// What each does with a comment, which can be swapped.
+pub fn enter_and_tab() -> (&'static str, &'static str) {
+    let (send, keep) = ("send to Claude", "keep for later");
+    if set::get().is(Id::CommentEnter, set::KEEPS) { (keep, send) } else { (send, keep) }
 }
 
 #[cfg(test)]

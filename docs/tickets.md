@@ -2,8 +2,9 @@
 
 How coded names sessions after their ticket, shows how far each ticket has got, and starts what comes next.
 
-This fits a way of working where each ticket has a folder in `docs/work`, with a plan split into phases. If you
-don't work like that, coded still groups sessions by the ticket number in their branch or worktree.
+This fits a way of working where each ticket has a folder in `docs/work`, with a plan split into phases. The folder, the
+file names, what a ticket looks like, what a phase is called and every command below can be changed in the
+[settings](settings.md). If you don't work like that at all, coded still groups sessions by the ticket number in their branch or worktree.
 
 ## Where a ticket is up to
 
@@ -57,9 +58,9 @@ until you press Enter.
 
 ## Session names
 
-A session that ran one of these skills is shown as "[ticket] - [short description] - [type]":
+A session that ran one of these is shown as "[ticket] - [short description] - [type]":
 
-| Skill | Type | Colour |
+| Command | Type | Colour |
 | --- | --- | --- |
 | `/cs-research` | Research | purple |
 | `/cs-plan` | Plan | cyan |
@@ -73,9 +74,9 @@ A session that ran one of these skills is shown as "[ticket] - [short descriptio
 - Under a ticket, only the type is shown.
 - Only coded shows these names. The sessions themselves aren't renamed.
 
-These are my own skills. To use yours, change the names in `src/naming.rs` and the colours in
-`src/ui.rs`.
+These are my own skills. Set yours, and add more types, under [session types](settings.md#session-types).
 
-The skill that reviews pull requests is named in `src/app/prs.rs`.
+Tickets are numbers to start with. They can be like `ABC-123` instead, or either. Letters can be small in a branch or
+folder, but have to be capitals in a session's title, so "sha-256" isn't taken for one.
 
 Archived sessions are hidden, whether they were archived in Claude Code or in JetBrains Air.

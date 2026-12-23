@@ -96,7 +96,8 @@ impl App {
 
     /// Keeps comments beside the code, to send later.
     pub fn keep(&mut self, worktree: PathBuf, notes: Vec<Note>) {
-        let r = self.reviews.entry(worktree.clone()).or_insert_with(Review::new);
+        let scope = self.first_scope();
+        let r = self.reviews.entry(worktree.clone()).or_insert_with(|| Review::on(scope));
         for n in notes {
             r.add_note(n, &self.seen);
         }
