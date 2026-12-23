@@ -472,16 +472,15 @@ impl App {
                 l.scroll = usize::MAX;
             }
             AwsNews::Count(id, found) => {
-                let names: Vec<(String, String)> = self.log_names().into_iter().collect();
+                let names = self.log_names();
                 let Some(l) = self.aws.logs.as_mut().filter(|l| l.id == id) else { return };
                 l.every_at = 0;
                 l.everywhere = Some(match found {
                     Ok((all, bytes)) => {
-                        let env = |g: &str| names.iter().find(|(n, _)| n == g).map(|(_, e)| e.clone());
                         // Several log groups can be one environment's.
                         let mut by: Vec<(String, Count)> = vec![];
                         for c in all {
-                            let Some(e) = env(&c.group) else { continue };
+                            let Some(e) = names.get(&(c.group.clone(), c.whose.clone())).cloned() else { continue };
                             match by.iter_mut().find(|(k, _)| *k == e) {
                                 Some((_, had)) => (had.times, had.first, had.last) = (had.times + c.times, had.first.min(c.first), had.last.max(c.last)),
                                 None => by.push((e, c)),
@@ -715,7 +714,7 @@ impl App {
         let s = set::get();
         let Some(p) = s.aws().parts.get(part) else { return Err("There's no such part.".into()) };
         if !p.logs.is_empty() {
-            return Ok(envs::alternatives(&p.logs).map(|l| envs::fill(l, &e.written)).collect());
+            return Ok(envs::alternatives(&p.logs).map(|l| envs::fill(l, e)).collect());
         }
         let Some(t) = e.parts.get(part).and_then(|s| self.aws.thing(s)) else { return Err(format!("{} has no {}.", e.name, p.name)) };
         match t.kind {
@@ -724,6 +723,20 @@ impl App {
             ThingKind::Beanstalk => Err(String::new()),
             _ => Err(format!("coded doesn't know where {}'s logs are. Settings, AWS has a place to say.", p.name)),
         }
+    }
+
+    /// Which lines in the log are this environment's.
+    fn log_only(&self, e: &Env, part: usize) -> Vec<(String, String)> {
+        let s = set::get();
+        let only = s.aws().parts.get(part).map_or("", |p| &p.only);
+        envs::fields(only).into_iter().map(|(f, v)| (f.to_string(), envs::fill(v, e))).collect()
+    }
+
+    /// Others whose lines are mixed in with this one's, with nothing to tell them apart.
+    pub fn mixed_with(&self, e: &Env, part: usize) -> Vec<&Env> {
+        let of = |e: &Env| self.log_place(e, part).ok().map(|g| (g, self.log_only(e, part)));
+        let Some(own) = of(e) else { return vec![] };
+        self.aws.sorted.envs.iter().filter(|o| o.key != e.key && of(o).as_ref() == Some(&own)).collect()
     }
 
     pub(super) fn open_logs(&mut self, env: Option<String>) {
@@ -770,6 +783,7 @@ impl App {
             }
             return;
         }
+        let only = self.log_only(&e, part);
         self.ask_aws(move |a| {
             let search = || -> anyhow::Result<(Vec<String>, Search)> {
                 let groups = match (place, start) {
@@ -787,15 +801,22 @@ impl App {
                     _ => vec![],
                 };
                 let to = now();
-                let found = a.logs(&groups, errors, &words, to - hours * 3600, to)?;
+                let found = a.logs(&groups, &only, errors, &words, to - hours * 3600, to)?;
                 Ok((groups, found))
             };
             AwsNews::Logs(id, search().map_err(|e| format!("{e:#}")))
         });
     }
 
-    /// The log groups of this part in every environment, and whose they are.
-    fn log_names(&self) -> HashMap<String, String> {
+    /// The field that says whose each line is, if a log group is shared.
+    fn whose(&self) -> Option<String> {
+        let part = set::get().aws().parts.get(self.aws.logs.as_ref()?.part)?.clone();
+        envs::fields(&part.only).into_iter().find(|(_, v)| *v == "{tenant}").map(|(f, _)| f.to_string())
+    }
+
+    /// The log groups of this part in every environment, with what the field above is for each, and whose they are.
+    fn log_names(&self) -> HashMap<(String, String), String> {
+        let whose = self.whose().is_some();
         let Some(l) = &self.aws.logs else { return HashMap::new() };
         let of = |e: &Env| self.aws.thing(e.parts.get(l.part)?).map(|t| t.name.clone());
         let here = self.aws.env(&l.env).and_then(of);
@@ -807,7 +828,7 @@ impl App {
                 (Err(_), Some(here), Some(name)) => l.groups.iter().map(|g| g.replace(&format!("/{here}/"), &format!("/{name}/"))).collect(),
                 _ => vec![],
             };
-            all.extend(names.into_iter().map(|n| (n, e.key.clone())));
+            all.extend(names.into_iter().map(|n| ((n, if whose { e.tenant.to_lowercase() } else { String::new() }), e.key.clone())));
         }
         all
     }
@@ -815,14 +836,19 @@ impl App {
     fn look_everywhere(&mut self) {
         self.aws.next += 1;
         let id = self.aws.next;
-        let mut groups: Vec<String> = self.log_names().into_keys().collect();
+        let mut groups: Vec<String> = self.log_names().into_keys().map(|(g, _)| g).collect();
         groups.sort();
+        groups.dedup();
+        let whose = self.whose();
+        // The rest are the same for everyone, such as which app it is.
+        let env = self.aws.logs.as_ref().and_then(|l| Some((self.aws.env(&l.env)?, l.part)));
+        let only: Vec<(String, String)> = env.map_or(vec![], |(e, p)| self.log_only(e, p)).into_iter().filter(|(f, _)| Some(f) != whose.as_ref()).collect();
         let Some(l) = &mut self.aws.logs else { return };
         (l.id, l.everywhere) = (id, Some(Everywhere::Looking));
         let words = l.words.clone();
         self.ask_aws(move |a| {
             let to = now();
-            AwsNews::Count(id, a.count(&groups, &words, to - 86400, to).map_err(|e| format!("{e:#}")))
+            AwsNews::Count(id, a.count(&groups, &only, whose.as_deref(), &words, to - 86400, to).map_err(|e| format!("{e:#}")))
         });
     }
 
@@ -839,6 +865,7 @@ impl App {
     fn log_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let page = self.areas.main.height.max(4) as isize - 3;
+        let mixed = self.aws.logs.as_ref().and_then(|l| Some(!self.mixed_with(self.aws.env(&l.env)?, l.part).is_empty())).unwrap_or(false);
         let Some(l) = &mut self.aws.logs else { return };
         if l.typing {
             match k.code {
@@ -896,6 +923,7 @@ impl App {
                 self.search_logs();
             }
             KeyCode::Char('R') => self.search_logs(),
+            KeyCode::Char('e') if mixed => self.say("Several share this log, so coded can't tell whose is whose. Settings, AWS has \"Only lines where\" for that."),
             KeyCode::Char('e') => {
                 let words = l.entries().get(l.at).map(|e| aws::common(&e.text)).unwrap_or_default();
                 if words.chars().count() < 4 {
@@ -931,14 +959,16 @@ impl App {
         let s = set::get();
         let Some(l) = &self.aws.logs else { return };
         let (Some(e), Some(env)) = (l.entries().get(l.at), self.aws.env(&l.env)) else { return };
-        if env.live && !s.on(Id::LiveErrors) {
+        // It could be anyone's who shares the log.
+        let live = env.live || self.mixed_with(env, l.part).iter().any(|o| o.live);
+        if live && !s.on(Id::LiveErrors) {
             return self.say("That's from a live customer. Settings, AWS has a switch to allow it.");
         }
         let part = s.aws().parts.get(l.part).map_or("", |p| &p.name);
         let mut seen = vec![];
         let lines: Vec<String> = std::iter::once(&e.text).chain(&e.more).take(GIVE_LINES).map(|t| aws::hide(t, &mut seen)).collect();
         // The environment's name could say who the customer is.
-        let whose = if env.live { "a live customer".to_string() } else { env.name.clone() };
+        let whose = if live { "a live customer".to_string() } else { env.name.clone() };
         let on = match self.aws.label(env).map(envs::version) {
             Some((v, Some(c))) => format!("{v}, built from {c}"),
             Some((v, None)) => v,
@@ -954,7 +984,7 @@ impl App {
         );
         let title: String = aws::common(&lines[0]).chars().take(50).collect();
         let other = self.selected.clone().filter(|id| self.terms.contains_key(id));
-        self.dialog = Some(Dialog::Give(Give { title, text, hidden: seen.len(), live: env.live, to: None, other }));
+        self.dialog = Some(Dialog::Give(Give { title, text, hidden: seen.len(), live, to: None, other }));
     }
 
     pub(super) fn give_key(&mut self, k: KeyEvent) {

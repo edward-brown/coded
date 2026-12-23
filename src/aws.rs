@@ -102,6 +102,8 @@ pub struct Search {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Count {
     pub group: String,
+    /// What the field that says whose it is has in it, in lower case. Empty if there isn't one.
+    pub whose: String,
     pub times: u64,
     pub first: i64,
     pub last: i64,
@@ -394,16 +396,16 @@ impl Account {
     }
 
     /// The newest lines, oldest of them first.
-    pub fn logs(&self, groups: &[String], errors: bool, words: &str, from: i64, to: i64) -> Result<Search> {
-        let (rows, bytes) = self.query(groups, &log_query(errors, words), from, to)?;
+    pub fn logs(&self, groups: &[String], only: &[(String, String)], errors: bool, words: &str, from: i64, to: i64) -> Result<Search> {
+        let (rows, bytes) = self.query(groups, &log_query(only, errors, words), from, to)?;
         let mut entries: Vec<Entry> = rows.iter().map(|r| read_entry(stamp(&r["@timestamp"]), r["@message"].as_str().unwrap_or(""))).collect();
         entries.sort_by_key(|e| e.when);
         Ok(Search { entries, bytes })
     }
 
-    /// Which of these log groups have something in them, most first.
-    pub fn count(&self, groups: &[String], words: &str, from: i64, to: i64) -> Result<(Vec<Count>, u64)> {
-        let query = format!("filter @message like /{}/ | stats count(*) as times, min(@timestamp) as first, max(@timestamp) as last by @log", escape(words));
+    /// Which of these log groups have something in them, most first. If they're shared, `by` is the field that says whose it is.
+    pub fn count(&self, groups: &[String], only: &[(String, String)], by: Option<&str>, words: &str, from: i64, to: i64) -> Result<(Vec<Count>, u64)> {
+        let query = count_query(only, by, words);
         let (mut all, mut read) = (vec![], 0);
         for some in groups.chunks(MOST_GROUPS) {
             let (rows, bytes) = self.query(some, &query, from, to)?;
@@ -411,6 +413,7 @@ impl Account {
             all.extend(rows.iter().map(|r| Count {
                 // It comes with the account's number in front.
                 group: r["@log"].as_str().unwrap_or("").split_once(':').map_or("", |g| g.1).into(),
+                whose: by.and_then(|f| r[f].as_str()).unwrap_or("").to_lowercase(),
                 times: r["times"].as_str().and_then(|n| n.parse::<f64>().ok()).unwrap_or(0.0) as u64,
                 first: stamp(&r["first"]) / 1000,
                 last: stamp(&r["last"]) / 1000,
@@ -623,8 +626,21 @@ fn escape(words: &str) -> String {
     out
 }
 
-fn log_query(errors: bool, words: &str) -> String {
+/// Only the lines where these fields are these.
+fn narrowed(only: &[(String, String)]) -> String {
+    let quoted = |v: &str| v.to_lowercase().replace(['"', '\\'], "");
+    only.iter().map(|(f, v)| format!(" | filter tolower({f}) = \"{}\"", quoted(v))).collect()
+}
+
+fn count_query(only: &[(String, String)], by: Option<&str>, words: &str) -> String {
+    let whose = by.map_or(String::new(), |f| format!(", {f}"));
+    format!("filter @message like /{}/{} | stats count(*) as times, min(@timestamp) as first, max(@timestamp) as last by @log{whose}", escape(words), narrowed(only))
+}
+
+fn log_query(only: &[(String, String)], errors: bool, words: &str) -> String {
     let mut q = String::from("fields @timestamp, @message");
+    // First, as it leaves the least to look through.
+    q += &narrowed(only);
     if errors {
         q += " | filter @message like /(?i)(error|exception|fail|fatal|critical|timed out)/";
     }
@@ -870,8 +886,11 @@ mod tests {
 
     #[test]
     fn searches_cant_be_broken_out_of() {
-        assert_eq!(log_query(false, "a/b| x"), "fields @timestamp, @message | filter @message like /(?i)a\\/b\\|/ | filter @message like /(?i)x/ | sort @timestamp desc | limit 200");
-        assert!(log_query(true, "").contains("exception"));
+        assert_eq!(log_query(&[], false, "a/b| x"), "fields @timestamp, @message | filter @message like /(?i)a\\/b\\|/ | filter @message like /(?i)x/ | sort @timestamp desc | limit 200");
+        let mine = [("Account".to_string(), "Mill-\"Lane".to_string())];
+        assert_eq!(log_query(&mine, false, ""), "fields @timestamp, @message | filter tolower(Account) = \"mill-lane\" | sort @timestamp desc | limit 200");
+        assert!(count_query(&[], Some("Account"), "x").ends_with("by @log, Account"));
+        assert!(log_query(&[], true, "").contains("exception"));
         assert_eq!(common("Order 48213 failed for \"Sam\": no stock in warehouse 7"), "no stock in warehouse");
         assert_eq!(common("Couldn't build report 7731 for sam@shop.example"), "Couldn't build report");
         assert_eq!(common("OutOfMemoryException in ReportBuilder.Render"), "OutOfMemoryException in ReportBuilder.Render");

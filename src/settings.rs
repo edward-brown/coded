@@ -498,6 +498,7 @@ impl Settings {
             if !p.logs.is_empty() {
                 envs::pattern_ok(&p.logs)?;
             }
+            envs::only_ok(&p.only)?;
             if ["name", "leave_out"].contains(&p.name.as_str()) {
                 bail!("\"{}\" means something else in the file, so call it something different", p.name);
             }
@@ -806,6 +807,13 @@ fn part_item(p: &EnvPart) -> Item {
     if !p.logs.is_empty() {
         all.push(("logs", p.logs.as_str().into()));
     }
+    if !p.only.is_empty() {
+        let mut only = InlineTable::new();
+        for (field, is) in envs::fields(&p.only) {
+            only.insert(field, is.into());
+        }
+        all.push(("only", toml_edit::Value::InlineTable(only)));
+    }
     inline(&all)
 }
 
@@ -952,13 +960,19 @@ impl Layer {
             let text = |k: &str| t.get(k).and_then(Item::as_str).map(|s| s.trim().to_string());
             let found = Kind::ALL.into_iter().find_map(|k| Some((k, text(k.key())?)));
             let logs = text("logs").unwrap_or_default();
+            // Anything that isn't text is kept as it is, so it's refused rather than left out: it's there to hold lines back.
+            let only = t.get("only").map_or(String::new(), |o| match o.as_table_like() {
+                Some(t) => t.iter().map(|(f, v)| format!("{f}={}", v.as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "),
+                None => "?".into(),
+            });
             let part = found.context("it needs one of beanstalk, ecs, lambda or database").and_then(|(kind, names)| {
                 envs::title_ok(name)?;
                 envs::pattern_ok(&names)?;
                 if !logs.is_empty() {
                     envs::pattern_ok(&logs)?;
                 }
-                Ok(EnvPart { name: name.into(), kind, names, logs })
+                envs::only_ok(&only)?;
+                Ok(EnvPart { name: name.into(), kind, names, logs, only })
             });
             match part {
                 Ok(p) => self.aws.parts.push(p),
@@ -1097,7 +1111,7 @@ mod tests {
     fn keeps_what_environments_are_made_of_in_order() {
         let f = folder("aws");
         let shared = f.0.join("repo/.coded.toml");
-        std::fs::write(&shared, "# Ours\n[aws]\nregion = \"eu-west-2\"\n\n[aws.parts]\n# The site\nWeb = { beanstalk = \"shop-{env}-web\" }\nReports = { beanstalk = \"shop-{env}-reports\", logs = \"shop-{env}\" }\nBad = { beanstalk = \"--oops\" }\n\n[aws.groups]\nTest = { envs = [\"test*\", \"qa\"] }\nCustomers = { envs = [\"*\"], live = true }\n\n[aws.envs.test1]\nname = \"Ours\"\nReports = false\n").unwrap();
+        std::fs::write(&shared, "# Ours\n[aws]\nregion = \"eu-west-2\"\n\n[aws.parts]\n# The site\nWeb = { beanstalk = \"shop-{env}-web\" }\nReports = { beanstalk = \"shop-{env}-reports\", logs = \"shop-{env}\", only = { Account = \"{tenant}\", App = \"Reports\" } }\nBad = { beanstalk = \"--oops\" }\n\n[aws.groups]\nTest = { envs = [\"test*\", \"qa\"] }\nCustomers = { envs = [\"*\"], live = true }\n\n[aws.envs.test1]\nname = \"Ours\"\nReports = false\n").unwrap();
         let mut s = load(&f);
         assert_eq!(s.aws().parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Web", "Reports"]);
         assert!(s.problem().unwrap().contains("aws.parts.Bad"));
@@ -1111,7 +1125,7 @@ mod tests {
         s.set_own(Own { key: "quay".into(), skip: true, ..Own::default() }).unwrap();
         s.set_own(Own { key: "test1".into(), ..s.aws().own[0].clone() }).unwrap();
         let text = std::fs::read_to_string(&shared).unwrap();
-        assert_eq!(text, "# Ours\n[aws]\nregion = \"eu-west-2\"\n\n[aws.parts]\n# The site\nSite = { beanstalk = \"shop-{env}-web\" }\n\"Sales reports\" = { beanstalk = \"shop-{env}-reports\", logs = \"shop-{env}\" }\nBad = { beanstalk = \"--oops\" }\n\n[aws.groups]\nTest = { envs = [\"test*\", \"qa\"] }\nCustomers = { envs = [\"*\"], live = true }\n\n[aws.envs.test1]\nname = \"Ours\"\n\"Sales reports\" = false\n\n[aws.envs.quay]\nleave_out = true\n");
+        assert_eq!(text, "# Ours\n[aws]\nregion = \"eu-west-2\"\n\n[aws.parts]\n# The site\nSite = { beanstalk = \"shop-{env}-web\" }\n\"Sales reports\" = { beanstalk = \"shop-{env}-reports\", logs = \"shop-{env}\", only = { Account = \"{tenant}\", App = \"Reports\" } }\nBad = { beanstalk = \"--oops\" }\n\n[aws.groups]\nTest = { envs = [\"test*\", \"qa\"] }\nCustomers = { envs = [\"*\"], live = true }\n\n[aws.envs.test1]\nname = \"Ours\"\n\"Sales reports\" = false\n\n[aws.envs.quay]\nleave_out = true\n");
         assert!(s.set_part(None, Some(reports)).is_err(), "there's one called that");
         s.set_own(Own { key: "quay".into(), ..Own::default() }).unwrap();
         s.set_part(Some(0), None).unwrap();

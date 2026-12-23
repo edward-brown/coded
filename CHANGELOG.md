@@ -4,6 +4,22 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.24.0 - 2026-12-23
+
+### Added
+
+- AWS patterns can have `{tenant}` in them as well as `{env}`, such as `shop-api-{env}-{tenant}`. Things with only `{env}` are
+  shared by everyone in that environment.
+- **Only lines where**, for logs that several customers share. It shows each one only its own lines.
+
+### Changed
+
+- A new part's pattern is written like your first one's.
+
+### Fixed
+
+- If live customers share a log with others, all of its errors are kept from Claude unless you allow it.
+
 ## 0.23.0 - 2026-12-23
 
 ### Added

@@ -1,7 +1,7 @@
 //! Working out which things in AWS make up which environment, from their names.
 //!
 //! A repository says what an environment is made of in `.coded.toml`, as patterns such as `shop-{env}-web`.
-//! Nothing here talks to AWS.
+//! With several customers in each, that can be `shop-{env}-{tenant}-web`. Nothing here talks to AWS.
 use anyhow::{Result, bail};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -56,6 +56,8 @@ pub struct Part {
     pub names: String,
     /// Its log group, if that can't be told from the thing itself.
     pub logs: String,
+    /// Which lines in it are its own, such as `Account={tenant}`, if others use the same one.
+    pub only: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,8 +127,10 @@ pub enum Slot {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Env {
     pub key: String,
-    /// The same, with capitals as AWS has them, which matter to log groups.
-    pub written: String,
+    /// What goes in place of `{env}` and `{tenant}`, with capitals as AWS has them, which matter to log groups.
+    /// Without tenants, both are the environment.
+    pub env: String,
+    pub tenant: String,
     pub name: String,
     pub group: Option<usize>,
     pub live: bool,
@@ -152,6 +156,7 @@ pub struct Sorted {
 }
 
 const ENV: &str = "{env}";
+const TENANT: &str = "{tenant}";
 
 pub fn alternatives(all: &str) -> impl Iterator<Item = &str> {
     all.split(',').map(str::trim).filter(|p| !p.is_empty())
@@ -174,12 +179,29 @@ pub fn pattern_ok(all: &str) -> Result<()> {
         bail!("it needs a pattern, such as shop-{{env}}-web");
     }
     for p in alternatives(all) {
-        if p.matches(ENV).count() > 1 {
-            bail!("{{env}} can only be in it once");
+        if [ENV, TENANT].iter().any(|h| p.matches(h).count() > 1) {
+            bail!("{{env}} and {{tenant}} can only be in it once each");
         }
-        if !name_ok(&p.replace(ENV, "x")) || p.is_empty() {
-            bail!("use letters, numbers, dashes and {{env}}, such as shop-{{env}}-web");
+        if p.contains("{env}{tenant}") || p.contains("{tenant}{env}") {
+            bail!("put something between {{env}} and {{tenant}}, such as a dash");
         }
+        if !name_ok(&p.replace(ENV, "x").replace(TENANT, "x")) {
+            bail!("use letters, numbers, dashes, {{env}} and {{tenant}}, such as shop-{{env}}-web");
+        }
+    }
+    Ok(())
+}
+
+/// The fields that pick out lines in a log, and what they have to be.
+pub fn fields(only: &str) -> Vec<(&str, &str)> {
+    alternatives(only).filter_map(|p| p.split_once('=')).map(|(f, v)| (f.trim(), v.trim())).collect()
+}
+
+pub fn only_ok(only: &str) -> Result<()> {
+    let field = |f: &str| f.starts_with(|c: char| c.is_ascii_alphabetic() || c == '@' || c == '_') && f.chars().all(|c| c.is_ascii_alphanumeric() || "_.@".contains(c));
+    let value = |v: &str| !v.is_empty() && v.replace(ENV, "x").replace(TENANT, "x").chars().all(|c| c.is_alphanumeric() || " -_.:/".contains(c));
+    if fields(only).len() != alternatives(only).count() || !fields(only).iter().all(|(f, v)| field(f) && value(v)) {
+        bail!("it has to be a field and what it is, such as Account={{tenant}}");
     }
     Ok(())
 }
@@ -198,27 +220,76 @@ pub fn title_ok(s: &str) -> Result<()> {
     Ok(())
 }
 
-/// Which environment a name is for, and how much of it the pattern spells out.
-fn fits(pattern: &str, name: &str) -> Option<(String, usize)> {
-    let (before, after) = pattern.split_once(ENV)?;
-    let (n, b, a) = (name.to_lowercase(), before.to_lowercase(), after.to_lowercase());
-    let env = n.strip_prefix(b.as_str())?.strip_suffix(a.as_str())?;
-    (!env.is_empty()).then(|| (env.to_string(), before.len() + after.len()))
+/// What a pattern found in a name.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Fit {
+    env: Option<String>,
+    tenant: Option<String>,
+    /// How much of the name the pattern spells out.
+    exact: usize,
 }
 
-fn as_written(c: &Config, key: &str, parts: &[Slot], things: &[Thing]) -> String {
-    let same = |(at, s): (usize, &Slot)| {
-        let Slot::Thing(i) = s else { return None };
-        let name = &things[*i].name;
-        let from = name.to_lowercase().find(key).filter(|_| alternatives(&c.parts[at].names).any(|p| fits(p, name).is_some_and(|f| f.0 == key)))?;
-        name.get(from..from + key.len()).map(String::from)
+impl Fit {
+    fn key(&self) -> String {
+        [&self.env, &self.tenant].into_iter().flatten().map(|s| s.to_lowercase()).collect::<Vec<_>>().join("-")
+    }
+
+    fn whole(&self) -> bool {
+        self.env.is_some() && self.tenant.is_some()
+    }
+}
+
+/// Which environment, and which tenant in it, a name is for.
+fn fits(pattern: &str, name: &str) -> Option<Fit> {
+    let (n, p) = (name.to_lowercase(), pattern.to_lowercase());
+    let mut holes: Vec<(usize, &str)> = [ENV, TENANT].into_iter().filter_map(|h| Some((p.find(h)?, h))).collect();
+    holes.sort();
+    let (at, first) = *holes.first()?;
+    let (last_at, last) = *holes.last()?;
+    let (before, after) = (&p[..at], &p[last_at + last.len()..]);
+    let from = before.len();
+    let rest = n.strip_prefix(before)?.strip_suffix(after)?;
+    let mut fit = Fit { exact: before.len() + after.len(), ..Fit::default() };
+    let mut set = |hole: &str, from: usize, len: usize| -> Option<()> {
+        let v = name.get(from..from + len).filter(|v| !v.is_empty())?.to_string();
+        *(if hole == ENV { &mut fit.env } else { &mut fit.tenant }) = Some(v);
+        Some(())
     };
-    parts.iter().enumerate().find_map(same).unwrap_or_else(|| own(c, key).map_or(key, |o| &o.key).to_string())
+    if holes.len() == 1 {
+        set(first, from, rest.len())?;
+        return Some(fit);
+    }
+    let between = &p[at + first.len()..last_at];
+    // Tenants have dashes in their names more often than environments do, so the environment is the short one.
+    let cut = if first == ENV { rest.get(1..)?.find(between)? + 1 } else { rest.rfind(between)? };
+    set(first, from, cut)?;
+    set(last, from + cut + between.len(), rest.len() - cut - between.len())?;
+    fit.exact += between.len();
+    Some(fit)
+}
+
+/// A pattern has both, so an environment is one tenant's.
+fn has_tenants(c: &Config) -> bool {
+    c.parts.iter().flat_map(|p| alternatives(&p.names)).any(|a| a.contains(ENV) && a.contains(TENANT))
 }
 
 /// Puts an environment into a pattern. Its log group, usually.
-pub fn fill(pattern: &str, env: &str) -> String {
-    pattern.replace(ENV, env)
+pub fn fill(pattern: &str, e: &Env) -> String {
+    pattern.replace(ENV, &e.env).replace(TENANT, &e.tenant)
+}
+
+/// A pattern for something new, going by how the first one is written: `shop-{env}-web` gives `shop-{env}-reports`.
+pub fn like(pattern: &str, word: &str) -> String {
+    let first = alternatives(pattern).next().unwrap_or("");
+    let (Some(from), Some(to)) = (first.find('{'), first.rfind('}')) else { return format!("{ENV}-{word}") };
+    let (before, holes, after) = (&first[..from], &first[from..=to], &first[to + 1..]);
+    if after.starts_with('-') {
+        return format!("{before}{holes}-{word}");
+    }
+    match before.trim_end_matches('-').rsplit_once('-') {
+        Some((start, _)) => format!("{start}-{word}-{holes}{after}"),
+        None => format!("{before}{holes}-{word}"),
+    }
 }
 
 /// Whether a name fits something like `test*`.
@@ -284,13 +355,22 @@ pub fn sort_out(c: &Config, things: &[Thing]) -> Sorted {
             });
         }
     }
+    let tenants = has_tenants(c);
     let mut from_patterns: Vec<(usize, String, usize)> = vec![];
+    // What everyone in an environment shares, or what a tenant has once for all of theirs.
+    let mut common: Vec<(usize, Fit, usize)> = vec![];
+    let mut names: HashMap<String, Fit> = HashMap::new();
     for (i, t) in things.iter().enumerate().filter(|(i, _)| !taken.contains(i)) {
         let tries = c.parts.iter().enumerate().filter(|(_, p)| p.kind == t.kind);
-        let tries = tries.flat_map(|(at, p)| alternatives(&p.names).filter_map(move |a| fits(a, &t.name).map(|(env, n)| (n, at, env))));
+        let tries = tries.flat_map(|(at, p)| alternatives(&p.names).filter_map(move |a| fits(a, &t.name).map(|f| (f.exact, at, f))));
         // "shop-a-reports" fits both shop-{env} and shop-{env}-reports. The one that says more is right.
-        if let Some((_, at, env)) = tries.max_by_key(|(n, at, _)| (*n, std::cmp::Reverse(*at))) {
-            from_patterns.push((i, env, at));
+        if let Some((_, at, fit)) = tries.max_by_key(|(n, at, _)| (*n, std::cmp::Reverse(*at))) {
+            if tenants && !fit.whole() {
+                common.push((i, fit, at));
+            } else {
+                from_patterns.push((i, fit.key(), at));
+                names.entry(fit.key()).or_insert(fit);
+            }
         }
     }
     let mut had: HashMap<String, BTreeSet<usize>> = HashMap::new();
@@ -314,9 +394,29 @@ pub fn sort_out(c: &Config, things: &[Thing]) -> Sorted {
             placed.insert(i);
         }
     }
+    let split = |key: &str| -> (String, String) {
+        let (env, tenant) = match names.get(key) {
+            Some(f) => (f.env.clone(), f.tenant.clone()),
+            None if tenants => key.split_once('-').map_or((None, None), |(e, t)| (Some(e.to_string()), Some(t.to_string()))),
+            None => (None, None),
+        };
+        let own = own(c, key).map_or(key, |o| &o.key).to_string();
+        let either = env.clone().or(tenant.clone()).unwrap_or(own);
+        (env.unwrap_or(either.clone()), tenant.unwrap_or(either))
+    };
+    for (i, fit, at) in common {
+        let same = |a: &Option<String>, b: &str| a.as_ref().is_none_or(|a| a.eq_ignore_ascii_case(b));
+        for (key, slots) in &mut envs {
+            let (env, tenant) = split(key);
+            if slots[at].is_none() && same(&fit.env, &env) && same(&fit.tenant, &tenant) {
+                slots[at] = Some(Slot::Thing(i));
+                placed.insert(i);
+            }
+        }
+    }
     // One with nothing to fill in is shared by them all.
     for (at, p) in c.parts.iter().enumerate() {
-        let shared = alternatives(&p.names).filter(|a| !a.contains(ENV)).find_map(|a| things.iter().position(|t| t.kind == p.kind && t.name.eq_ignore_ascii_case(a)));
+        let shared = alternatives(&p.names).filter(|a| !a.contains(ENV) && !a.contains(TENANT)).find_map(|a| things.iter().position(|t| t.kind == p.kind && t.name.eq_ignore_ascii_case(a)));
         if let Some(i) = shared {
             placed.insert(i);
             envs.values_mut().filter(|s| s[at].is_none()).for_each(|s| s[at] = Some(Slot::Thing(i)));
@@ -330,9 +430,13 @@ pub fn sort_out(c: &Config, things: &[Thing]) -> Sorted {
         .map(|(key, slots)| {
             let group = c.groups.iter().position(|g| alternatives(&g.envs).any(|p| glob(p, &key)));
             let parts: Vec<Slot> = slots.into_iter().map(|s| s.unwrap_or(Slot::Missing)).collect();
+            let (env, tenant) = split(&key);
+            // "test-1" says more than "1".
+            let plain = if tenants && !tenant.bytes().all(|b| b.is_ascii_digit()) { title(&tenant) } else { title(&key) };
             Env {
-                written: as_written(c, &key, &parts, things),
-                name: own(c, &key).and_then(|o| o.name.clone()).unwrap_or_else(|| title(&key)),
+                name: own(c, &key).and_then(|o| o.name.clone()).unwrap_or(plain),
+                env,
+                tenant,
                 group,
                 live: group.is_some_and(|g| c.groups[g].live),
                 parts,
@@ -340,6 +444,11 @@ pub fn sort_out(c: &Config, things: &[Thing]) -> Sorted {
             }
         })
         .collect();
+    // One tenant can be in several.
+    let twice: Vec<usize> = (0..all.len()).filter(|i| all.iter().enumerate().any(|(j, o)| j != *i && o.name == all[*i].name)).collect();
+    for i in twice.into_iter().filter(|_| tenants) {
+        all[i].name = format!("{} ({})", all[i].name, all[i].env.to_lowercase());
+    }
     all.sort_by(|a, b| a.group.unwrap_or(usize::MAX).cmp(&b.group.unwrap_or(usize::MAX)).then_with(|| natural(&a.name, &b.name)));
     Sorted { envs: all, loose }
 }
@@ -374,6 +483,8 @@ pub struct Suggested {
 }
 
 const MOST_PARTS: usize = 10;
+
+const ENV_WORDS: [&str; 14] = ["prod", "production", "live", "test", "dev", "development", "qa", "uat", "staging", "stage", "preprod", "demo", "sandbox", "int"];
 
 /// A pattern is good if what it leaves over turns up again and again. "bridge" is in shop-bridge-web,
 /// shop-bridge-reports and a database called shop-bridge, so it's an environment. "bridge-web" is only in one.
@@ -429,8 +540,15 @@ pub fn suggest(things: &[Thing]) -> Suggested {
         for e in &fresh {
             left.remove(&envs[e]);
         }
-        parts.push((Part { name: String::new(), kind: *kind, names: p.clone(), logs: String::new() }, fresh.len()));
+        parts.push((Part { name: String::new(), kind: *kind, names: p.clone(), logs: String::new(), only: String::new() }, fresh.len()));
         known.extend(fresh);
+    }
+    // "prod-bridge" and "test-bridge" are an environment and who it's for.
+    let begins = |e: &String| e.split_once('-').is_some_and(|(first, rest)| ENV_WORDS.contains(&first) && !rest.is_empty());
+    if known.len() > 1 && known.iter().filter(|e| begins(e)).count() * 5 >= known.len() * 4 {
+        for (p, _) in &mut parts {
+            p.names = p.names.replace(ENV, "{env}-{tenant}");
+        }
     }
     name_parts(&mut parts);
     parts.sort_by_key(|(p, n)| (p.kind, std::cmp::Reverse(*n), p.names.clone()));
@@ -439,7 +557,7 @@ pub fn suggest(things: &[Thing]) -> Suggested {
 
 /// Calls each part by what's different about its pattern.
 fn name_parts(parts: &mut [(Part, usize)]) {
-    let words = |p: &str| -> Vec<String> { p.replace(ENV, "-").split(['-', '_', '.', '/']).filter(|w| !w.is_empty()).map(String::from).collect() };
+    let words = |p: &str| -> Vec<String> { p.replace(ENV, "-").replace(TENANT, "-").split(['-', '_', '.', '/']).filter(|w| !w.is_empty()).map(String::from).collect() };
     let all: Vec<Vec<String>> = parts.iter().map(|(p, _)| words(&p.names)).collect();
     let several = parts.len() > 1;
     let mut used: Vec<String> = vec![];
@@ -461,13 +579,19 @@ fn suggest_groups(parts: &[(Part, usize)], things: &[Thing]) -> Vec<(Group, usiz
     const NOT_LIVE: [(&str, &str); 9] = [("dev", "Development"), ("local", "Local"), ("test", "Test"), ("qa", "QA"), ("uat", "UAT"), ("stag", "Staging"), ("demo", "Demo"), ("sandbox", "Sandbox"), ("train", "Training")];
     let c = Config { parts: parts.iter().map(|p| p.0.clone()).collect(), ..Config::default() };
     let envs = sort_out(&c, things).envs;
+    let tenants = has_tenants(&c);
+    let not_live = NOT_LIVE.map(|n| n.0);
     let mut groups = vec![];
     let mut rest = envs.len();
     for (start, name) in NOT_LIVE {
-        let n = envs.iter().filter(|e| e.key.starts_with(start)).count();
-        if n > 0 {
-            groups.push((Group { name: name.into(), envs: format!("{start}*"), live: false }, n));
-            rest -= n;
+        // A demo can be a tenant of the real one.
+        let key = |e: &&Env| e.key.starts_with(start);
+        let tenant = |e: &&Env| tenants && !not_live.iter().any(|s: &&str| e.key.starts_with(*s)) && e.tenant.to_lowercase().starts_with(start);
+        let (by_key, by_tenant) = (envs.iter().filter(key).count(), envs.iter().filter(|e| !key(e) && tenant(e)).count());
+        let globs: Vec<String> = [(by_key, format!("{start}*")), (by_tenant, format!("*-{start}*"))].into_iter().filter(|g| g.0 > 0).map(|g| g.1).collect();
+        if !globs.is_empty() {
+            groups.push((Group { name: name.into(), envs: globs.join(", "), live: false }, by_key + by_tenant));
+            rest = rest.saturating_sub(by_key + by_tenant);
         }
     }
     if rest > 0 {
@@ -507,7 +631,7 @@ pub mod tests {
     }
 
     pub fn config() -> Config {
-        let part = |name: &str, kind, names: &str| Part { name: name.into(), kind, names: names.into(), logs: String::new() };
+        let part = |name: &str, kind, names: &str| Part { name: name.into(), kind, names: names.into(), logs: String::new(), only: String::new() };
         let group = |name: &str, envs: &str, live| Group { name: name.into(), envs: envs.into(), live };
         Config {
             parts: vec![
@@ -560,12 +684,12 @@ pub mod tests {
     #[test]
     fn the_pattern_that_says_more_wins_and_one_can_be_shared() {
         let mut c = config();
-        c.parts = vec![Part { names: "{env}".into(), ..c.parts[0].clone() }, Part { names: "{env}-api, {env}-reports".into(), ..c.parts[1].clone() }, Part { name: "Email".into(), kind: Kind::Lambda, names: "email".into(), logs: String::new() }];
+        c.parts = vec![Part { names: "{env}".into(), ..c.parts[0].clone() }, Part { names: "{env}-api, {env}-reports".into(), ..c.parts[1].clone() }, Part { name: "Email".into(), kind: Kind::Lambda, names: "email".into(), logs: String::new(), only: String::new() }];
         let things = [thing(Kind::Beanstalk, "Prod"), thing(Kind::Beanstalk, "prod-reports"), thing(Kind::Beanstalk, "dev"), thing(Kind::Beanstalk, "dev-api"), thing(Kind::Lambda, "email")];
         let s = sort_out(&c, &things);
         assert_eq!(s.envs.iter().map(|e| (e.key.as_str(), e.parts.clone())).collect::<Vec<_>>(), [("dev", vec![Slot::Thing(2), Slot::Thing(3), Slot::Thing(4)]), ("prod", vec![Slot::Thing(0), Slot::Thing(1), Slot::Thing(4)])]);
         assert!(s.loose.is_empty());
-        assert_eq!((s.envs[1].key.as_str(), s.envs[1].written.as_str()), ("prod", "Prod"));
+        assert_eq!((s.envs[1].key.as_str(), s.envs[1].env.as_str(), s.envs[1].tenant.as_str()), ("prod", "Prod", "Prod"));
     }
 
     #[test]
@@ -582,6 +706,54 @@ pub mod tests {
         assert!(few(&["orders"]).is_empty() && few(&[]).is_empty());
     }
 
+    /// Several shops in each environment, sharing some things.
+    fn chains() -> Vec<Thing> {
+        let who = [("prod", "bridge"), ("prod", "mill-lane"), ("prod", "quay"), ("prod", "demo1"), ("prod", "demo2"), ("test", "1"), ("test", "2"), ("test", "bridge")];
+        let mut all: Vec<Thing> = who.iter().flat_map(|(e, t)| [thing(Kind::Beanstalk, &format!("shop-api-{e}-{t}")), thing(Kind::Beanstalk, &format!("shop-reports-{e}-{t}")), thing(Kind::Lambda, &format!("shop-totals-{e}-{t}"))]).collect();
+        all.extend(["prod", "test"].map(|e| thing(Kind::Beanstalk, &format!("shop-email-{e}"))));
+        all.push(thing(Kind::Database, "shop-quay-db"));
+        all
+    }
+
+    #[test]
+    fn an_environment_can_have_several_tenants() {
+        let mut c = config();
+        let part = |name: &str, kind, names: &str| Part { name: name.into(), kind, names: names.into(), logs: "shop-{env}".into(), only: String::new() };
+        c.parts = vec![part("Api", Kind::Beanstalk, "shop-api-{env}-{tenant}"), part("Email", Kind::Beanstalk, "shop-email-{env}"), part("Database", Kind::Database, "shop-{tenant}-db")];
+        c.groups = vec![Group { name: "Test".into(), envs: "test-*".into(), live: false }, Group { name: "Demo".into(), envs: "prod-demo*".into(), live: false }, Group { name: "Customers".into(), envs: "prod-*".into(), live: true }];
+        c.own = vec![Own { key: "prod-quay".into(), name: Some("Quay Books".into()), ..Own::default() }];
+        let things = chains();
+        let s = sort_out(&c, &things);
+        let names: Vec<(&str, &str, bool)> = s.envs.iter().map(|e| (e.name.as_str(), e.key.as_str(), e.live)).collect();
+        assert_eq!(
+            names,
+            [("Bridge (test)", "test-bridge", false), ("Test 1", "test-1", false), ("Test 2", "test-2", false), ("Demo 1", "prod-demo1", false), ("Demo 2", "prod-demo2", false), ("Bridge (prod)", "prod-bridge", true), ("Mill Lane", "prod-mill-lane", true), ("Quay Books", "prod-quay", true)]
+        );
+        // They share their environment's email, and only one has a database.
+        let has = |k: &str, p: usize| s.envs.iter().find(|e| e.key == k).map(|e| if let Slot::Thing(i) = e.parts[p] { things[i].name.as_str() } else { "" }).unwrap();
+        assert_eq!((has("prod-mill-lane", 1), has("test-1", 1)), ("shop-email-prod", "shop-email-test"));
+        assert_eq!((has("prod-quay", 2), has("prod-bridge", 2)), ("shop-quay-db", ""));
+        let e = s.envs.iter().find(|e| e.key == "prod-mill-lane").unwrap();
+        assert_eq!((fill("shop-{env}", e), fill("{tenant}/{env}", e)), ("shop-prod".into(), "mill-lane/prod".into()));
+        // The other way round, the environment is still the short one.
+        assert_eq!(fits("{tenant}-{env}-web", "mill-lane-prod-web").map(|f| f.key()).as_deref(), Some("prod-mill-lane"));
+        assert_eq!(fits("shop-{env}-{tenant}", "Shop-Prod-Mill-Lane").and_then(|f| f.tenant).as_deref(), Some("Mill-Lane"));
+        assert_eq!((fits("shop-api-{env}-{tenant}", "shop-api-prod"), fits("shop-api-{env}-{tenant}", "shop-api-prod-")), (None, None));
+    }
+
+    #[test]
+    fn suggests_tenants_where_there_are_some() {
+        let s = suggest(&chains());
+        assert_eq!(s.parts.iter().map(|(p, n)| (p.name.as_str(), p.names.as_str(), *n)).collect::<Vec<_>>(), [("Api", "shop-api-{env}-{tenant}", 8), ("Reports", "shop-reports-{env}-{tenant}", 8), ("Totals", "shop-totals-{env}-{tenant}", 8)]);
+        assert_eq!(s.groups.iter().map(|(g, n)| (g.envs.as_str(), *n)).collect::<Vec<_>>(), [("test*", 3), ("*-demo*", 2), ("*", 3)]);
+    }
+
+    #[test]
+    fn new_patterns_follow_the_first() {
+        assert_eq!((like("shop-{env}-web", "reports"), like("shop-api-{env}-{tenant}", "reports")), ("shop-{env}-reports".into(), "shop-reports-{env}-{tenant}".into()));
+        assert_eq!((like("", "api"), like("{env}", "api")), ("{env}-api".into(), "{env}-api".into()));
+    }
+
     #[test]
     fn versions_names_and_patterns_read_as_they_should() {
         let sha = "a41f09c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f708";
@@ -592,7 +764,11 @@ pub mod tests {
         assert_eq!((title("mill-lane"), title("test1"), title("qa")), ("Mill Lane".into(), "Test 1".into(), "Qa".into()));
         assert!(glob("test*", "test1") && glob("*-uk", "north-uk") && glob("a*b*c", "aXbYc") && !glob("test", "test1") && !glob("*-uk", "uk"));
         assert!(pattern_ok("shop-{env}-web, web-{env}").is_ok());
-        for bad in ["", "--profile", "shop-{env}-{env}", "a b", "$(rm)", "shop-{envs}"] {
+        assert!(pattern_ok("shop-{env}-{tenant}").is_ok() && only_ok("Account={tenant}, App=Shop.Web").is_ok());
+        for bad in ["Account", "a b=c", "Account=\"x\"", "Account=x | delete", "=x"] {
+            assert!(only_ok(bad).is_err(), "{bad}");
+        }
+        for bad in ["", "--profile", "shop-{env}-{env}", "a b", "$(rm)", "shop-{envs}", "a-{env}{tenant}", "a-{customer}"] {
             assert!(pattern_ok(bad).is_err(), "{bad}");
         }
     }

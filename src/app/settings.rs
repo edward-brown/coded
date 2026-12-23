@@ -32,6 +32,8 @@ pub enum Bit {
     Kind,
     Names,
     Logs,
+    /// Which lines in the log are its own.
+    Only,
     Envs,
     Live,
     /// What this environment has for a part.
@@ -121,7 +123,7 @@ fn aws_rows(all: &mut Vec<Row>, open: Option<Row>, envs: usize) {
         }
     };
     for i in 0..c.parts.len() {
-        add(Row::AwsPart(i), [Bit::Name, Bit::Kind, Bit::Names, Bit::Logs].map(|b| Row::AwsPartBit(i, b)).into());
+        add(Row::AwsPart(i), [Bit::Name, Bit::Kind, Bit::Names, Bit::Logs, Bit::Only].map(|b| Row::AwsPartBit(i, b)).into());
     }
     add(Row::AddPart, vec![]);
     if c.parts.is_empty() {
@@ -149,6 +151,7 @@ fn value(app: &App, s: &Settings, row: Row) -> String {
             Bit::Name => p.name.clone(),
             Bit::Kind => p.kind.name().into(),
             Bit::Logs => p.logs.clone(),
+            Bit::Only => p.only.clone(),
             _ => p.names.clone(),
         }),
         Row::AwsGroupBit(i, b) => c.groups.get(i).map_or(String::new(), |g| match b {
@@ -535,7 +538,8 @@ impl App {
         match at {
             Row::AddPart => {
                 let n = s.aws().parts.len();
-                s.set_part(None, Some(EnvPart { name: to.into(), kind: ThingKind::Beanstalk, names: format!("{{env}}-{}", slug.trim_matches('-')), logs: String::new() }))?;
+                let like = envs::like(s.aws().parts.first().map_or("", |p| &p.names), slug.trim_matches('-'));
+                s.set_part(None, Some(EnvPart { name: to.into(), kind: ThingKind::Beanstalk, names: like, logs: String::new(), only: String::new() }))?;
                 open(self, Row::AwsPart(n), Row::AwsPartBit(n, Bit::Kind));
             }
             Row::AddGroup => {
@@ -550,6 +554,7 @@ impl App {
                     Bit::Name => p.name = to.into(),
                     Bit::Kind => p.kind = ThingKind::ALL.into_iter().find(|k| k.name() == to).unwrap_or(p.kind),
                     Bit::Logs => p.logs = to.into(),
+                    Bit::Only => p.only = to.into(),
                     _ => p.names = to.into(),
                 }
                 s.set_part(Some(i), Some(p))?;

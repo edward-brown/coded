@@ -1896,7 +1896,7 @@ fn aws_shows_whats_wrong_first_and_keeps_customers_errors_back() {
     let l = app.aws.logs.as_ref().unwrap();
     assert!(matches!(l.everywhere, Some(Everywhere::Ask)) && l.words == "Couldn't build report");
     press(app, &[KeyCode::Char('y')]);
-    let count = |env: &str, times| crate::aws::Count { group: format!("/aws/elasticbeanstalk/shop-{env}-reports/var/log/web.stdout.log"), times, first: 0, last: 0 };
+    let count = |env: &str, times| crate::aws::Count { group: format!("/aws/elasticbeanstalk/shop-{env}-reports/var/log/web.stdout.log"), whose: String::new(), times, first: 0, last: 0 };
     let id = app.aws.logs.as_ref().unwrap().number();
     app.handle(Msg::Aws(AwsNews::Count(id, Ok((vec![count("bridge", 6), count("mill-lane", 41)], 1)))));
     let Some(Everywhere::Found(all, _)) = &app.aws.logs.as_ref().unwrap().everywhere else { panic!() };
@@ -1949,7 +1949,7 @@ fn environments_that_dont_fit_are_put_right_in_settings() {
     // A new part starts with a guess, and x takes it away.
     app.show_settings(Some(SettingRow::AddPart));
     press(app, &[KeyCode::Enter, KeyCode::Char('A'), KeyCode::Char('p'), KeyCode::Char('i'), KeyCode::Enter]);
-    assert_eq!(settings::get().aws().parts.last().map(|p| (p.name.clone(), p.names.clone())), Some(("Api".into(), "{env}-api".into())));
+    assert_eq!(settings::get().aws().parts.last().map(|p| (p.name.clone(), p.names.clone())), Some(("Api".into(), "shop-{env}-api".into())));
     press(app, &[KeyCode::Char('x')]);
     assert_eq!(settings::get().aws().parts.len(), 5);
 }
@@ -2034,4 +2034,34 @@ fn five_tabs_still_say_whos_asking() {
     t.draw(|f| ui::draw(app, f, true)).unwrap();
     let row: String = (0..44).map(|x| t.backend().buffer()[(x, 2)].symbol().to_string()).collect();
     assert!(row.contains("Pipelines") && row.contains("AWS") && row.contains('?'), "{row}");
+}
+
+#[test]
+fn a_log_that_customers_share_is_kept_from_claude_until_its_lines_are_told_apart() {
+    let mut d = demo("aws-shared");
+    with_aws(&mut d);
+    let app = &mut d.app;
+    let set_web = |app: &mut App, only: &str| {
+        let mut s = (*settings::get()).clone();
+        let web = crate::envs::Part { logs: "shop".into(), only: only.into(), ..s.aws().parts[0].clone() };
+        s.set_part(Some(0), Some(web)).unwrap();
+        settings::put_in_use(s);
+        app.select_env("test1".into());
+        open_aws(app);
+        press(app, &[KeyCode::Char('L')]);
+        find_logs(app, Ok(log_lines()));
+    };
+    // Test 1 isn't live, but its log has everyone's lines in it.
+    set_web(app, "");
+    let e = app.aws.env("test1").unwrap().clone();
+    assert_eq!(app.mixed_with(&e, 0).len(), 14);
+    press(app, &[KeyCode::Char('c')]);
+    assert!(app.dialog.is_none() && app.toast.as_ref().unwrap().0.contains("live customer"));
+    press(app, &[KeyCode::Char('e')]);
+    assert!(app.aws.logs.as_ref().unwrap().everywhere.is_none());
+    app.aws.on = false;
+    set_web(app, "Account={tenant}");
+    assert!(app.mixed_with(&e, 0).is_empty());
+    press(app, &[KeyCode::Char('c')]);
+    assert!(matches!(&app.dialog, Some(Dialog::Give(g)) if !g.live && g.text.contains("From: Test 1, Web")));
 }

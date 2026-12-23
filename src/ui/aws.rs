@@ -143,6 +143,9 @@ pub fn draw_main(app: &mut App, buf: &mut Buffer, title: Rect, area: Rect) {
     if let Some(l) = app.aws.logs.take() {
         let part = set::get().aws().parts.get(l.part).map_or(String::new(), |p| p.name.clone());
         let right = format!("{}   {}", if l.errors { "Errors ▾" } else { "Everything ▾" }, format!("{} ▾", capital(hours_said(l.hours))));
+        let others = app.mixed_with(&e, l.part);
+        let shared = format!("shared with {} other{}", others.len(), if others.len() == 1 { "" } else { "s" });
+        let live = if others.is_empty() { live } else { shared.as_str() };
         let room = title.width.saturating_sub(width(&right) + width(live) + 4);
         let x = put(buf, title, 0, 0, &fit(&format!("{}, {part}", e.name), room), bold()) + 2;
         put(buf, title, x, 0, live, fg(AMBER));
@@ -597,13 +600,14 @@ pub fn draw_suggest(app: &App, buf: &mut Buffer, all: Rect, s: &Suggest) {
 pub fn put_pattern(buf: &mut Buffer, area: Rect, x: u16, y: u16, pattern: &str, room: u16) -> u16 {
     let area = Rect { width: area.width.min(x + room), ..area };
     let mut x = x;
-    for (i, piece) in fit(pattern, room).split("{env}").enumerate() {
-        if i > 0 {
-            x = put(buf, area, x, y, "{env}", fg(AMBER));
-        }
-        x = put(buf, area, x, y, piece, fg(TEAL));
+    let text = fit(pattern, room);
+    let mut rest = text.as_str();
+    while let Some((at, hole)) = ["{env}", "{tenant}"].iter().filter_map(|h| Some((rest.find(h)?, h))).min() {
+        x = put(buf, area, x, y, &rest[..at], fg(TEAL));
+        x = put(buf, area, x, y, hole, fg(AMBER));
+        rest = &rest[at + hole.len()..];
     }
-    x
+    put(buf, area, x, y, rest, fg(TEAL))
 }
 
 /// What some patterns find, and what they miss.

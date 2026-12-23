@@ -195,6 +195,7 @@ fn draw_rows(app: &App, p: &mut Page, s: &Settings, section: Section, sorted: &S
         SettingRow::Type(t) => width(&s.types()[*t].name) + 2,
         SettingRow::Part(..) => 10,
         SettingRow::AwsPart(i) => width(&s.aws().parts[*i].name),
+        SettingRow::AwsPartBit(_, Bit::Only) => 18,
         SettingRow::AwsGroup(i) => width(&s.aws().groups[*i].name),
         // As its parts do, set in under an environment.
         SettingRow::AwsEnv(i) => app.aws.env(&envs[*i]).map_or(0, |e| width(&e.name).min(24)),
@@ -276,6 +277,7 @@ fn draw_aws_row(app: &App, s: &Settings, sorted: &Sorted, envs: &[String], row: 
                 Bit::Name => ("Called", p.name.as_str()),
                 Bit::Kind => ("Kind", p.kind.name()),
                 Bit::Logs => ("Logs", p.logs.as_str()),
+                Bit::Only => ("Only lines where", p.only.as_str()),
                 _ => ("Names", p.names.as_str()),
             };
             put(buf, a, 2, 0, name, label);
@@ -286,6 +288,7 @@ fn draw_aws_row(app: &App, s: &Settings, sorted: &Sorted, envs: &[String], row: 
             }
             let room = a.width.saturating_sub(col + 4);
             let own = match p.kind {
+                _ if b == Bit::Only => "any",
                 crate::envs::Kind::Beanstalk | crate::envs::Kind::Lambda => "found by itself",
                 _ => "not known",
             };
@@ -464,13 +467,14 @@ fn help(app: &App, s: &Settings, row: SettingRow, in_repo: bool) -> String {
             Bit::Name => more("What you call it."),
             Bit::Kind => more("What it is in AWS."),
             Bit::Logs => more("Its CloudWatch log group, such as /shop/{env}/web. Beanstalk and Lambda logs are usually found without it."),
-            _ => more("{env} is the part that changes, as in shop-{env}-web. Put commas between if there's more than one way."),
+            Bit::Only => more("For a log that several share. A field in the line and what it has to be, such as Account={tenant}. Commas go between."),
+            _ => more("{env} is the part that changes, as in shop-{env}-web. If each environment has several customers, use {tenant} too, as in shop-{env}-{tenant}. Put commas between if there's more than one way."),
         },
         SettingRow::AddGroup => more("Such as Test or Customers."),
         SettingRow::AwsGroup(_) => more("Enter changes it."),
         SettingRow::AwsGroupBit(_, b) => match b {
             Bit::Live => more("Marks them live, and keeps their errors from Claude unless you allow it above."),
-            Bit::Envs => more("Names, with * for anything, as in test*. Commas go between."),
+            Bit::Envs => more("Names, with * for anything, as in test*. With tenants, they're written as in prod-bridge. Commas go between."),
             _ => more("Shown as a heading in the list."),
         },
         SettingRow::AwsEnv(_) => more("Enter changes what it's called and what it has. r goes back to what the patterns find."),

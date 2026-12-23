@@ -29,6 +29,10 @@ thing your environments have.
 `shop-harbour-web`. Untick any that are wrong, say whether the environments that aren't for testing belong to real
 customers, and press Enter.
 
+If each environment has several customers, use `{tenant}` as well: `shop-api-{env}-{tenant}` finds `shop-api-prod-bridge`,
+and each customer gets a line of their own. A part with only `{env}` in it, such as `shop-email-{env}`, is shared by everyone
+there. The environment is taken to be a single word, so `prod-mill-lane` is Mill Lane in prod.
+
 This is saved in the repository's `.coded.toml`. Once you commit it, the rest of your team only have to pick a profile.
 Which profile you use is kept with your own settings, for that repository only.
 
@@ -94,6 +98,10 @@ Beanstalk says why something is unhealthy only if the environment has enhanced h
 Times are in UTC. Lambda's logs are found by themselves, and so are Beanstalk's if it sends them to CloudWatch. For anything
 else, or if yours go somewhere of their own, put the log group in the part's **Logs** setting, such as `/shop/{env}/web`.
 
+If several customers or parts write to one log group, say which lines are whose in **Only lines where**. It's a field that's in
+each line, and what it has to be, such as `Account={tenant}`. Capitals don't matter. Until you do, the title says how many share
+the log, and if any of them are live its errors are kept from Claude.
+
 ## Giving an error to Claude
 
 `c` puts an error in front of Claude, with the version and the commit it was built from. You see all of it first, and it's
@@ -124,6 +132,9 @@ Web = { beanstalk = "shop-{env}-web" }
 Reports = { beanstalk = "shop-{env}-reports", logs = "/shop/{env}/reports" }
 Database = { database = "shop-{env}" }
 "Nightly totals" = { lambda = "shop-{env}-totals" }
+
+# When everyone in an environment writes to one log
+Api = { beanstalk = "shop-api-{env}-{tenant}", logs = "shop-{env}", only = { Account = "{tenant}" } }
 
 [aws.groups]
 Test = { envs = ["test*"] }
