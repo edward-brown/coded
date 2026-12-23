@@ -11,6 +11,7 @@ pub enum Sort {
     Ticket,
     Pr,
     Pipeline,
+    Env,
     File,
     Text,
     /// A place in coded, such as the pipelines.
@@ -26,6 +27,7 @@ impl Sort {
             Sort::Ticket => "Ticket",
             Sort::Pr => "PR",
             Sort::Pipeline => "Pipeline",
+            Sort::Env => "AWS",
             Sort::File => "File",
             Sort::Text => "Text",
             Sort::Tab => "Tab",
@@ -36,12 +38,13 @@ impl Sort {
 }
 
 /// The tabs along the top. The first shows everything.
-pub const FILTERS: [(&str, &[Sort]); 9] = [
+pub const FILTERS: [(&str, &[Sort]); 10] = [
     ("All", &[]),
     ("Sessions", &[Sort::Session]),
     ("Tickets", &[Sort::Ticket]),
     ("PRs", &[Sort::Pr]),
     ("Pipelines", &[Sort::Pipeline]),
+    ("AWS", &[Sort::Env]),
     ("Files", &[Sort::File]),
     ("Text", &[Sort::Text]),
     ("Actions", &[Sort::Tab, Sort::Action]),
@@ -54,6 +57,7 @@ pub enum Go {
     Item(u64),
     Pr(u64),
     Pipeline(u64),
+    Env(String),
     File(String),
     Text(String, usize),
     Tab(Tab),
@@ -70,6 +74,7 @@ pub enum Tab {
     Tickets,
     Prs,
     Pipelines,
+    Aws,
     Files,
     Changes,
     Chat,
@@ -191,6 +196,7 @@ impl App {
             (Sort::Ticket, self.any_items()),
             (Sort::Pr, self.any_prs()),
             (Sort::Pipeline, self.any_pipelines()),
+            (Sort::Env, self.any_envs()),
             (Sort::Action, self.any_actions()),
             (Sort::Setting, any_settings()),
         ] {
@@ -295,6 +301,19 @@ impl App {
         self.pipes.list.iter().flatten().map(found).collect()
     }
 
+    fn any_envs(&self) -> Vec<Found> {
+        let s = set::get();
+        let groups = &s.aws().groups;
+        let found = |e: &crate::envs::Env| Found {
+            sort: Sort::Env,
+            name: e.name.clone(),
+            place: self.aws.version(e),
+            also: format!("{} {} environment aws", e.key, e.group.map_or("", |g| &groups[g].name)),
+            go: Go::Env(e.key.clone()),
+        };
+        self.aws.sorted.envs.iter().map(found).collect()
+    }
+
     fn any_files_found(&self, a: &Any) -> Vec<Found> {
         let found = |f: &String| {
             let (folder, name) = f.rsplit_once('/').unwrap_or(("", f));
@@ -307,6 +326,7 @@ impl App {
         let azure = self.prs.remote.is_some();
         let on = match (self.pipes.on, self.prs.on) {
             _ if self.items.on => Tab::Tickets,
+            _ if self.aws.on => Tab::Aws,
             (true, _) => Tab::Pipelines,
             (_, true) => Tab::Prs,
             _ => Tab::Sessions,
@@ -316,12 +336,14 @@ impl App {
             (Tab::Tickets, "Tickets", "work items backlog board stories bugs azure"),
             (Tab::Prs, "PRs", "pull requests reviews"),
             (Tab::Pipelines, "Pipelines", "runs builds deploys approvals azure"),
+            (Tab::Aws, "AWS", "amazon environments servers logs errors health versions live"),
             (Tab::Changes, "Changes", "diff review"),
             (Tab::Files, "Files", "explorer folders tree"),
             (Tab::Chat, "Chat", "claude terminal conversation"),
         ];
         let there = |t: Tab| match t {
             Tab::Tickets | Tab::Prs | Tab::Pipelines => azure,
+            Tab::Aws => self.aws_here(),
             _ => true,
         };
         let found = |(t, name, also): (Tab, &str, &str)| Found {
@@ -446,6 +468,11 @@ impl App {
                 self.show_pipes();
                 self.select_pipeline(id);
             }
+            Go::Env(key) => {
+                self.hide_side = false;
+                self.show_aws();
+                self.select_env(key);
+            }
             Go::File(f) => {
                 let path = self.worktree().join(f);
                 self.leave_pipes();
@@ -463,6 +490,10 @@ impl App {
                 self.leave_prs();
             }
             Go::Tab(Tab::Tickets) => self.show_items(),
+            Go::Tab(Tab::Aws) => {
+                self.hide_side = false;
+                self.show_aws();
+            }
             Go::Tab(Tab::Prs) => {
                 self.hide_side = false;
                 self.leave_pipes();
@@ -502,11 +533,17 @@ impl App {
 /// Every setting, with what it's set to.
 fn any_settings() -> Vec<Found> {
     let s = set::get();
-    let of = |section: set::Section| settings::rows(section, None).into_iter().map(move |r| (section, r));
+    let of = |section: set::Section| settings::rows(section, None, 0).into_iter().map(move |r| (section, r));
     let found = |(section, row): (set::Section, SettingRow)| {
         let (name, also) = match row {
             SettingRow::Set(id) => (id.spec().label.to_string(), format!("{} {}", id.spec().words, id.spec().group)),
             SettingRow::Type(t) => (format!("{} sessions", s.types()[t].name), "type colour command skill name".into()),
+            SettingRow::Profile => ("AWS profile".into(), "amazon account sign in sso role".into()),
+            SettingRow::Suggest => ("Work out your AWS environments from their names".into(), "patterns parts set up".into()),
+            SettingRow::AwsPart(i) => (format!("{} in AWS", s.aws().parts[i].name), "part environment pattern logs".into()),
+            SettingRow::AwsGroup(i) => (format!("{} environments", s.aws().groups[i].name), "aws group live".into()),
+            SettingRow::AddPart => ("Add a part of your AWS environments".into(), "pattern beanstalk lambda ecs database".into()),
+            SettingRow::AddGroup => ("Add a group of AWS environments".into(), "test live customers".into()),
             _ => ("Add a session type".into(), "colour command skill new".into()),
         };
         // "new, or researched" says nothing away from its heading.
@@ -517,6 +554,9 @@ fn any_settings() -> Vec<Found> {
                 v => v,
             },
             SettingRow::Type(t) => s.types()[t].commands.iter().map(|c| format!("/{c}")).collect::<Vec<_>>().join(" "),
+            SettingRow::Profile => s.profile().unwrap_or("none").into(),
+            SettingRow::AwsPart(i) => s.aws().parts[i].names.clone(),
+            SettingRow::AwsGroup(i) => s.aws().groups[i].envs.clone(),
             _ => String::new(),
         };
         Found { sort: Sort::Setting, name, place: value, also: format!("{also} {} settings", section.name()), go: Go::Setting(row) }

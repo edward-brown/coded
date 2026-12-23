@@ -59,9 +59,9 @@ Because other people can write to that file, it can't do everything:
 
 | Settings | From a repository |
 | --- | --- |
-| tickets, session types and whether to use Azure DevOps | used straight away |
+| tickets, session types, whether to use Azure DevOps or AWS, and what your AWS environments are made of | used straight away |
 | next steps and what reviews a pull request | used once you've agreed, and you're asked again if they change |
-| everything else, including options for `claude` | ignored |
+| everything else, including options for `claude` and your AWS profile | ignored |
 
 ## The files
 
@@ -135,6 +135,14 @@ A colour is purple, cyan, pink, yellow, lime, violet, sand or grey, or your own 
 | `azure_devops` | Use Azure DevOps | `true` or `false` | `true` |
 | `review` | Review one with | text | `/cs-pr-review {pr}` |
 | `approval_notifications` | Tell me when one needs approval | `true` or `false` | `true` |
+
+**AWS**, under `[aws]`. [What your environments are made of](aws.md#the-file) goes there too:
+
+| Name | On the page | Can be | Unless you change it |
+| --- | --- | --- | --- |
+| `show_tab` | Use AWS | `true` or `false` | `true` |
+| `region` | Region | text, such as `"eu-west-2"` | the profile's own |
+| `live_errors_to_claude` | Let Claude see live errors | `true` or `false` | `false` |
 
 **Look**, under `[look]`:
 

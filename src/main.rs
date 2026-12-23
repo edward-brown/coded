@@ -1,8 +1,10 @@
 mod alerts;
 mod app;
+mod aws;
 mod chats;
 mod comment;
 mod diff;
+mod envs;
 mod files;
 mod follow;
 mod items;

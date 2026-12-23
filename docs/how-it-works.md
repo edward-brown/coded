@@ -13,6 +13,8 @@ What coded reads, what it writes, and how the code is laid out.
   statuses come from `az rest`, which is only used to read them.
 - Pipelines come from `az pipelines`, and their stages, logs and approvals from `az rest`. Answering an
   approval uses `az rest` too, as `az` has no command for it.
+- AWS comes from the `aws` command, with the profile you pick. `READS` in `src/aws.rs` is every command it can run, and none of
+  them change anything. Signing in runs `aws sso login`. coded never reads or keeps your keys. [More about AWS](aws.md)
 - `claude agents --json` says which sessions are running and what they're doing.
 - Names and worktrees come from Claude Code's session files in `~/.claude/projects`. Their format
   isn't documented and can change, so if names or worktrees go wrong after a Claude Code update,
@@ -64,6 +66,9 @@ What coded reads, what it writes, and how the code is laid out.
 | `src/app/outbox.rs` | sending comments once Claude can take them |
 | `src/pipes.rs` | pipelines, runs and approvals from Azure DevOps |
 | `src/app/pipes.rs`, `src/ui/pipes.rs` | keys and drawing for pipelines |
+| `src/aws.rs` | asking AWS, reading logs, and hiding what's private in them |
+| `src/envs.rs` | which things in AWS make up which environment |
+| `src/app/aws.rs`, `src/ui/aws.rs` | keys and drawing for AWS |
 | `src/repo.rs` | git queries |
 | `src/paths.rs` | finding paths in text, and the files they mean |
 | `src/tidy.rs` | checking and removing worktrees |

@@ -3,7 +3,7 @@
 //! `cargo test` fails when they no longer match the app. To redraw them:
 //!
 //!     UPDATE_SCREENSHOTS=1 cargo test screenshots
-use crate::app::{App, Button, Dialog, Edit, ItemNews, Msg, News, PrTab, SettingRow, Shell, Sort};
+use crate::app::{AwsNews, AwsRow, Bit, Everywhere, Look, App, Button, Dialog, Edit, ItemNews, Msg, News, PrTab, SettingRow, Shell, Sort};
 use crate::items::{Assign, Category, Item, Outcome, Person};
 use crate::naming::Kind;
 use crate::prs::{Check, Comment, Details, Group, Pr, Remote, Reviewer, Thread};
@@ -124,7 +124,7 @@ fn check(name: &str, app: &mut App) {
     for _ in 0..2 {
         terminal.draw(|f| ui::draw(app, f, true)).unwrap();
     }
-    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on && app.settings.is_none() && !app.items.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_) | Dialog::Next(_) | Dialog::Item(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
+    let cursor = ((app.file.is_none() && !app.reviewing && !app.on_overview() && !app.on_ticket() && !app.pipes.on && app.settings.is_none() && !app.items.on && !app.aws.on) || app.dialog.as_ref().is_some_and(|d| !matches!(d, Dialog::Approve(_) | Dialog::Next(_) | Dialog::Item(_) | Dialog::Suggest(_) | Dialog::Give(_) | Dialog::Profiles(_)))).then(|| terminal.backend_mut().get_cursor_position().unwrap());
     let drawn = svg(terminal.backend().buffer(), cursor);
     save_or_compare(name, &drawn);
 }
@@ -1418,7 +1418,7 @@ fn settings_are_found_in_the_anything_menu() {
     assert_eq!(app.settings.as_ref().unwrap().at, SettingRow::Set(Id::PhaseWord));
     // From the page, only settings. Going anywhere else closes it.
     press(app, &[KeyCode::Char('/')]);
-    assert!(matches!(&app.dialog, Some(Dialog::Any(a)) if a.shown.len() == settings::ALL.len() + 4 && a.shown.iter().all(|f| f.sort == Sort::Setting)));
+    assert!(matches!(&app.dialog, Some(Dialog::Any(a)) if a.shown.len() == settings::ALL.len() + 7 && a.shown.iter().all(|f| f.sort == Sort::Setting)));
     press(app, &[KeyCode::Tab]);
     press(app, &"tidy up".chars().map(KeyCode::Char).collect::<Vec<_>>());
     press(app, &[KeyCode::Enter]);
@@ -1434,7 +1434,7 @@ fn settings_and_previews_fit_any_window() {
         for preview in [false, true] {
             app.settings_preview = preview;
             app.show_settings(None);
-            for _ in 0..40 {
+            for _ in 0..45 {
                 press(app, &[KeyCode::Down]);
                 let row = app.settings.as_ref().unwrap().at;
                 let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -1722,4 +1722,316 @@ fn each_chat_has_its_own_terminal() {
     let pid = d.app.shell().unwrap().term.pid.unwrap();
     d.app.handle(Msg::ShellEnded(pid));
     assert!(!d.app.on_shell() && d.app.shells.is_empty() && !screen(&mut d.app).contains("Typing goes"));
+}
+
+/// The bookshop's AWS, with one shop's reports down and another on an older version.
+fn with_aws(d: &mut Demo) {
+    use crate::aws::{Account, Closer, Happening, Profile, Runs};
+    use crate::envs::{Kind as Sort, State, tests};
+    let app = &mut d.app;
+    let now = crate::app::now();
+    let mut s = settings::Settings::load(Some(d.dir.join("config/settings.toml")), &app.root, None);
+    let c = tests::config();
+    s.set_aws(&c.parts, &c.groups).unwrap();
+    for (key, name) in [("mill-lane", "Mill Lane Books"), ("fern-quill", "Fern & Quill"), ("harbour", "Harbour Books"), ("quay", "Quay Books"), ("reading-room", "The Reading Room")] {
+        s.set_own(crate::envs::Own { key: key.into(), name: Some(name.into()), ..Default::default() }).unwrap();
+    }
+    s.set_profile("shop-readonly").unwrap();
+    s.set(Id::Region, Some("eu-west-2"), true).unwrap();
+    settings::put_in_use(s);
+    let profile = |name: &str, role: &str| Profile { name: name.into(), role: role.into(), region: "eu-west-2".into(), account: "111122223333".into(), sso: true };
+    app.aws.profiles = vec![profile("shop-admin", "AdministratorAccess"), profile("shop-readonly", "ReadOnlyAccess")];
+    let mut things = tests::shops();
+    let (old, new) = ("a41f09c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f708", "0f1a2b3c4d5e6f708a41f09c2d3e4f5a6b7c8d9e");
+    let mut runs = std::collections::HashMap::new();
+    for t in &mut things {
+        match t.kind {
+            Sort::Beanstalk => {
+                let fresh = t.name.contains("test") || t.name.contains("demo");
+                t.label = if fresh { format!("4.13.0-{new}-1") } else if t.name.contains("harbour") { format!("4.11.2-{old}-1") } else { format!("4.12.0-{old}-1") };
+                (t.said, t.changed) = ("healthy".into(), now - if fresh { 7230 } else { 5 * 86400 + 30 });
+                if t.name == "shop-mill-lane-reports" {
+                    (t.state, t.said) = (State::Bad, "severe".into());
+                }
+            }
+            Sort::Database => (t.said, t.label) = ("available".into(), "postgres 16.4".into()),
+            _ => drop(runs.insert(t.name.clone(), Runs { ran: 1, failed: 0 })),
+        }
+    }
+    let account = Account { profile: "shop-readonly".into(), region: "eu-west-2".into() };
+    app.handle(Msg::Aws(AwsNews::Things(account.clone(), things, vec![])));
+    app.handle(Msg::Aws(AwsNews::Runs(account, Ok(runs))));
+    let say = |name: &str, said: &str, causes: &[&str]| (format!("shop-mill-lane{name}"), Closer { said: said.into(), causes: causes.iter().map(|c| c.to_string()).collect() });
+    let closer = [
+        say("-web", "2 instances, answering in 84 ms, 412 requests a minute", &[]),
+        say("-reports", "its only instance isn't healthy", &["94% of memory is in use.", "4 consecutive health checks failed."]),
+        say("", "18% busy, 61 connections", &[]),
+        say("-totals", "ran 11h ago, took 48s", &[]),
+        say("-reminders", "ran 4h ago, took 2s", &[]),
+    ];
+    let lately = |ago: i64, thing: &str, text: &str, bad| Happening { when: now - ago - 5, thing: format!("shop-mill-lane-{thing}"), text: text.into(), bad };
+    let lately = vec![
+        lately(720, "reports", "Environment health has transitioned from Ok to Severe. ELB health is failing or not available for all instances.", true),
+        lately(1500, "reports", "Environment health has transitioned from Ok to Warning. 88% of memory is in use.", true),
+        lately(5 * 86400, "web", "Environment update completed successfully.", false),
+        lately(5 * 86400 + 60, "reports", "Environment update completed successfully.", false),
+        lately(5 * 86400 + 120, "web", "New application version was deployed to running EC2 instances.", false),
+    ];
+    app.handle(Msg::Aws(AwsNews::Closer("mill-lane".into(), Box::new(Look { closer: closer.into_iter().collect(), lately, problem: None }))));
+}
+
+fn open_aws(app: &mut App) {
+    app.command(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE));
+}
+
+/// What a search of the reports' logs finds.
+fn log_lines() -> crate::aws::Search {
+    use crate::aws::{Entry, Level};
+    let at = |time: &str| crate::sessions::parse_time(&format!("2026-12-23T{time}")).unwrap() * 1000;
+    let e = |time: &str, level, text: &str, more: &[&str]| Entry { when: at(time), level, text: text.into(), more: more.iter().map(|m| m.to_string()).collect() };
+    let stack = ["System.OutOfMemoryException: Insufficient memory to continue.", "   at Paperback.Orders.CheckoutService.Total(Order o) in /build/s/src/Orders/CheckoutService.cs:line 9", "   at Paperback.Reports.ReportJob.RunAsync()", "from Paperback.Reports.ReportJob[0]"];
+    let entries = vec![
+        e("11:46:02", Level::Info, "Building report 7730, 1,204 rows", &[]),
+        e("11:48:31", Level::Warn, "Memory is at 88% of what this instance has", &[]),
+        e("11:49:10", Level::Error, "Health check timed out after 5 s", &[]),
+        e("11:51:57", Level::Info, "Building report 7731, 48,210 rows", &[]),
+        e("11:52:04", Level::Error, "Couldn't build report 7731 for sam@shop.example", &stack),
+    ];
+    crate::aws::Search { entries, bytes: 34_000_000 }
+}
+
+/// Answers whichever search was asked for last.
+fn find_logs(app: &mut App, found: Result<crate::aws::Search, String>) {
+    let id = app.aws.logs.as_ref().unwrap().number();
+    app.handle(Msg::Aws(AwsNews::Logs(id, found.map(|s| (vec!["/aws/elasticbeanstalk/shop-mill-lane-reports/var/log/web.stdout.log".into()], s)))));
+}
+
+#[test]
+fn screenshots_aws() {
+    let mut d = demo("aws");
+    with_aws(&mut d);
+    open_aws(&mut d.app);
+    press(&mut d.app, &[KeyCode::Enter]);
+    check("aws", &mut d.app);
+}
+
+#[test]
+fn screenshots_aws_logs() {
+    let mut d = demo("aws-logs");
+    with_aws(&mut d);
+    open_aws(&mut d.app);
+    press(&mut d.app, &[KeyCode::Char('L'), KeyCode::Char('E')]);
+    find_logs(&mut d.app, Ok(log_lines()));
+    press(&mut d.app, &[KeyCode::Enter]);
+    check("aws-logs", &mut d.app);
+}
+
+#[test]
+fn screenshots_aws_settings() {
+    let mut d = demo("aws-settings");
+    with_aws(&mut d);
+    d.app.settings_preview = true;
+    d.app.show_settings(Some(SettingRow::AwsPart(1)));
+    check("aws-settings", &mut d.app);
+}
+
+#[test]
+fn screenshots_aws_suggest() {
+    let mut d = demo("aws-suggest");
+    with_aws(&mut d);
+    // As if it hadn't been set up.
+    std::fs::remove_file(d.app.root.join(".coded.toml")).unwrap();
+    let mut s = settings::Settings::load(Some(d.dir.join("config/settings.toml")), &d.app.root, None);
+    s.set(Id::Region, Some("eu-west-2"), true).unwrap();
+    settings::put_in_use(s);
+    open_aws(&mut d.app);
+    assert_eq!(d.app.settings.as_ref().unwrap().at, SettingRow::Suggest);
+    press(&mut d.app, &[KeyCode::Enter]);
+    let account = crate::aws::Account { profile: "shop-readonly".into(), region: "eu-west-2".into() };
+    d.app.handle(Msg::Aws(AwsNews::Things(account, crate::envs::tests::shops(), vec![])));
+    check("aws-suggest", &mut d.app);
+    // Nothing is saved until you've said whether they're customers.
+    press(&mut d.app, &[KeyCode::Enter]);
+    assert!(settings::get().aws().parts.is_empty() && d.app.dialog.is_some());
+    press(&mut d.app, &[KeyCode::Down, KeyCode::Char(' '), KeyCode::Char('y'), KeyCode::Enter]);
+    let s = settings::get();
+    assert_eq!((s.aws().parts.len(), s.aws().groups.last().map(|g| (g.name.as_str(), g.live))), (4, Some(("Customers", true))));
+}
+
+#[test]
+fn aws_shows_whats_wrong_first_and_keeps_customers_errors_back() {
+    let mut d = demo("aws-keys");
+    // Not set up, so there's no tab.
+    assert!(!d.app.aws_here());
+    with_aws(&mut d);
+    let app = &mut d.app;
+    open_aws(app);
+    let rows = app.aws.rows();
+    let heading = |name: &str, live| AwsRow::Heading { name: name.into(), live };
+    assert_eq!(rows[..5], [heading("Need a look", false), AwsRow::Env("mill-lane".into()), AwsRow::Env("harbour".into()), heading("Test", false), AwsRow::Env("test1".into())]);
+    // Straight to the part that's broken.
+    assert_eq!((app.aws.selected.as_deref(), app.aws.part), (Some("mill-lane"), 1));
+    press(app, &[KeyCode::Char('/'), KeyCode::Char('4'), KeyCode::Char('.'), KeyCode::Char('1'), KeyCode::Char('3'), KeyCode::Enter]);
+    assert_eq!((app.aws.rows().len(), app.aws.selected.as_deref()), (5, Some("test1")));
+    press(app, &[KeyCode::Esc, KeyCode::Char('F'), KeyCode::Char('F')]);
+    assert_eq!((app.aws.showing().as_str(), app.aws.selected.as_deref()), ("Demo", Some("demo1")));
+    press(app, &[KeyCode::Char('F'), KeyCode::Char('F')]);
+    // A live customer's error stays here unless you've allowed it.
+    app.select_env("mill-lane".into());
+    press(app, &[KeyCode::Char('L')]);
+    find_logs(app, Ok(log_lines()));
+    assert_eq!(app.aws.logs.as_ref().unwrap().at, 4, "on the newest error");
+    press(app, &[KeyCode::Char('c')]);
+    assert!(app.dialog.is_none() && app.toast.as_ref().unwrap().0.contains("live customer"));
+    let mut s = (*settings::get()).clone();
+    s.set(Id::LiveErrors, Some("on"), false).unwrap();
+    settings::put_in_use(s);
+    press(app, &[KeyCode::Char('c')]);
+    let Some(Dialog::Give(g)) = &app.dialog else { panic!() };
+    assert!(g.live && g.hidden == 1 && g.text.contains("for <email 1>") && !g.text.contains("sam@"));
+    assert!(g.text.contains("From: a live customer, Reports") && !g.text.contains("Mill Lane"), "nor does it say who they are");
+    assert!(g.text.contains("4.12.0, built from a41f09c2"));
+    // It asks before a search that reads everyone's logs.
+    press(app, &[KeyCode::Esc, KeyCode::Char('e')]);
+    let l = app.aws.logs.as_ref().unwrap();
+    assert!(matches!(l.everywhere, Some(Everywhere::Ask)) && l.words == "Couldn't build report");
+    press(app, &[KeyCode::Char('y')]);
+    let count = |env: &str, times| crate::aws::Count { group: format!("/aws/elasticbeanstalk/shop-{env}-reports/var/log/web.stdout.log"), times, first: 0, last: 0 };
+    let id = app.aws.logs.as_ref().unwrap().number();
+    app.handle(Msg::Aws(AwsNews::Count(id, Ok((vec![count("bridge", 6), count("mill-lane", 41)], 1)))));
+    let Some(Everywhere::Found(all, _)) = &app.aws.logs.as_ref().unwrap().everywhere else { panic!() };
+    assert_eq!(all.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["mill-lane", "bridge"]);
+    press(app, &[KeyCode::Down, KeyCode::Enter]);
+    assert_eq!((app.aws.selected.as_deref(), app.aws.logs.as_ref().unwrap().query.as_str()), (Some("bridge"), "Couldn't build report"));
+    // An answer to a search you've moved on from is ignored.
+    app.handle(Msg::Aws(AwsNews::Logs(1, Err("late".into()))));
+    assert!(app.aws.logs.as_ref().unwrap().found.is_none());
+    find_logs(app, Ok(log_lines()));
+    press(app, &[KeyCode::Char('o')]);
+    assert!(!app.aws.on && app.file.as_ref().unwrap().path.ends_with("src/Orders/CheckoutService.cs"));
+    // Signed out, it keeps what it had and offers to sign in.
+    let account = crate::aws::Account { profile: "shop-readonly".into(), region: "eu-west-2".into() };
+    app.handle(Msg::Aws(AwsNews::Things(account.clone(), vec![], vec!["Error loading SSO Token: Token for shop does not exist".into()])));
+    assert!(app.aws.signed_out && app.aws.things.is_some());
+    // What an account you've left says doesn't count.
+    let other = crate::aws::Account { profile: "shop-admin".into(), ..account };
+    app.handle(Msg::Aws(AwsNews::Things(other, vec![], vec![])));
+    assert!(app.aws.signed_out);
+}
+
+#[test]
+fn environments_that_dont_fit_are_put_right_in_settings() {
+    let mut d = demo("aws-odd");
+    with_aws(&mut d);
+    let app = &mut d.app;
+    let i = app.env_keys().iter().position(|k| k == "test1").unwrap();
+    app.show_settings(Some(SettingRow::AwsEnv(i)));
+    press(app, &[KeyCode::Enter, KeyCode::Down, KeyCode::Down, KeyCode::Down]);
+    assert_eq!(app.settings.as_ref().unwrap().at, SettingRow::AwsEnvBit(i, Bit::Has(1)));
+    // The only one that's spare, then one that's typed wrong.
+    press(app, &[KeyCode::Right, KeyCode::Down, KeyCode::Enter, KeyCode::Char('x'), KeyCode::Enter]);
+    assert!(app.settings.as_ref().unwrap().problem.as_ref().unwrap().contains("no Database called x"));
+    press(app, &[KeyCode::Backspace]);
+    app.handle(Msg::Input(Event::Paste("shop-shared-test".into())));
+    press(app, &[KeyCode::Enter]);
+    let p = app.settings.as_ref().unwrap();
+    assert!(p.problem.is_none() && p.typing.is_none());
+    assert!(!app.aws.env("test1").unwrap().missing());
+    // The second shares it. It's offered, though it's taken.
+    let j = app.env_keys().iter().position(|k| k == "test2").unwrap();
+    app.show_settings(Some(SettingRow::AwsEnv(j)));
+    press(app, &[KeyCode::Enter, KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Right]);
+    press(app, &[KeyCode::Right]);
+    let had = |a: &App| a.aws.env("test2").unwrap().parts[2].clone();
+    assert_eq!(had(app), app.aws.env("test1").unwrap().parts[2]);
+    press(app, &[KeyCode::Char('r')]);
+    assert_eq!(had(app), crate::envs::Slot::Missing);
+    // A new part starts with a guess, and x takes it away.
+    app.show_settings(Some(SettingRow::AddPart));
+    press(app, &[KeyCode::Enter, KeyCode::Char('A'), KeyCode::Char('p'), KeyCode::Char('i'), KeyCode::Enter]);
+    assert_eq!(settings::get().aws().parts.last().map(|p| (p.name.clone(), p.names.clone())), Some(("Api".into(), "{env}-api".into())));
+    press(app, &[KeyCode::Char('x')]);
+    assert_eq!(settings::get().aws().parts.len(), 5);
+}
+
+#[test]
+fn a_merged_ticket_says_where_its_live() {
+    let mut d = demo("aws-live");
+    with_aws(&mut d);
+    let app = &mut d.app;
+    app.work.get_mut("214").unwrap().merged = true;
+    let have = app.aws.sorted.envs.iter().filter_map(|e| app.aws.label(e)).map(|l| (l.to_string(), l.starts_with("4.13"))).collect();
+    app.handle(Msg::Aws(AwsNews::Live("214".into(), have)));
+    app.command(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(app, f, true)).unwrap();
+    let text: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+    for said in ["in 3 of 15 environments", "Customers     0 of 12"] {
+        assert!(text.contains(said), "{said}");
+    }
+}
+
+#[test]
+fn aws_fits_any_window() {
+    let mut d = demo("aws-sizes");
+    with_aws(&mut d);
+    let app = &mut d.app;
+    let mut s = (*settings::get()).clone();
+    s.set(Id::LiveErrors, Some("on"), false).unwrap();
+    settings::put_in_use(s);
+    for (w, h) in [(60, 14), (90, 24), (124, 30), (200, 60)] {
+        let draw = |app: &mut App| {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| ui::draw(app, f, true)).unwrap();
+        };
+        app.aws.on = false;
+        open_aws(app);
+        for k in [KeyCode::Enter, KeyCode::Down, KeyCode::Char('L')] {
+            draw(app);
+            press(app, &[k]);
+        }
+        find_logs(app, Err("no".into()));
+        draw(app);
+        find_logs(app, Ok(log_lines()));
+        for k in [KeyCode::Enter, KeyCode::Char('c'), KeyCode::Esc, KeyCode::Char('e'), KeyCode::Char('y')] {
+            press(app, &[k]);
+            draw(app);
+        }
+        press(app, &[KeyCode::Esc, KeyCode::Esc, KeyCode::Esc]);
+        app.command(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        draw(app);
+        press(app, &[KeyCode::Esc, KeyCode::Char('P')]);
+        draw(app);
+        press(app, &[KeyCode::Esc]);
+        app.dialog = Some(Dialog::Profiles(0));
+        draw(app);
+        app.dialog = None;
+        // Every AWS setting, with everything opened as it's passed.
+        for preview in [false, true] {
+            app.settings_preview = preview;
+            app.show_settings(Some(SettingRow::Profile));
+            for _ in 0..60 {
+                press(app, &[KeyCode::Down]);
+                let row = app.settings.as_ref().unwrap().at;
+                if matches!(row, SettingRow::AwsPart(_) | SettingRow::AwsGroup(_) | SettingRow::AwsEnv(_)) {
+                    press(app, &[KeyCode::Enter]);
+                }
+                draw(app);
+                assert!(app.settings.as_ref().unwrap().drawn.iter().any(|(_, r)| *r == row), "{row:?} isn't on screen at {w}x{h}");
+            }
+            press(app, &[KeyCode::Esc]);
+        }
+    }
+}
+
+#[test]
+fn five_tabs_still_say_whos_asking() {
+    let mut d = demo("aws-tabs");
+    with_aws(&mut d);
+    let app = &mut d.app;
+    app.prs.remote = Some(Remote { org: "https://dev.azure.com/acme".into(), project: "Paperback".into(), repo: "Paperback".into() });
+    let mut t = Terminal::new(TestBackend::new(SIZE.width, SIZE.height)).unwrap();
+    t.draw(|f| ui::draw(app, f, true)).unwrap();
+    let row: String = (0..44).map(|x| t.backend().buffer()[(x, 2)].symbol().to_string()).collect();
+    assert!(row.contains("Pipelines") && row.contains("AWS") && row.contains('?'), "{row}");
 }

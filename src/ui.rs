@@ -1,5 +1,6 @@
 //! Drawing. Nothing here changes what the app does, apart from noting where things are.
 mod any;
+mod aws;
 mod chats;
 mod comment;
 mod items;
@@ -168,12 +169,12 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     }
     let left_w = match app.side_width {
         // There's nothing else to pick a ticket from.
-        _ if app.hide_side && !app.items.on => 0,
+        _ if app.hide_side && !app.items.on && !app.aws.on => 0,
         Some(w) => w.clamp(24, all.width.saturating_sub(40).max(24)),
         None => (all.width * 30 / 100).clamp(28, 56),
     };
     let body = Rect { y: all.y + 2, height: all.height - 3, ..all };
-    if app.items.on {
+    if app.items.on || app.aws.on {
         return draw_items(app, frame, body, left_w, true_colour);
     }
     let left = Rect { width: left_w, ..body };
@@ -275,7 +276,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, true_colour: bool) {
     finish(app, frame, cursor, true_colour);
 }
 
-/// Tickets take the whole height of the left side, as no files go with them.
+/// Tickets and environments take the whole height of the left side, as no files go with them.
 fn draw_items(app: &mut App, frame: &mut Frame, body: Rect, left_w: u16, true_colour: bool) {
     let buf = frame.buffer_mut();
     header(app, buf, Rect { y: body.y - 2, height: 1, ..body });
@@ -293,8 +294,14 @@ fn draw_items(app: &mut App, frame: &mut Frame, body: Rect, left_w: u16, true_co
     let main = Rect { y: right.y + 2, height: right.height - 2, x: right.x + 1, width: right.width - 1 };
     app.buttons.clear();
     app.areas = Areas { main, divider: Rect { x: left_w, width: 1, ..body }, ..Areas::default() };
-    items::draw_list(app, buf, Rect { width: left_w, ..body });
-    items::draw_main(app, buf, inset(Rect { height: 1, ..right }, 1), main);
+    let (list, title) = (Rect { width: left_w, ..body }, inset(Rect { height: 1, ..right }, 1));
+    if app.aws.on {
+        aws::draw_list(app, buf, list);
+        aws::draw_main(app, buf, title, main);
+    } else {
+        items::draw_list(app, buf, list);
+        items::draw_main(app, buf, title, main);
+    }
     finish(app, frame, None, true_colour);
 }
 
@@ -349,6 +356,8 @@ fn header(app: &App, buf: &mut Buffer, area: Rect) {
     let mut place = app.short(&w);
     if app.settings.is_some() {
         place = "Settings".into();
+    } else if app.aws.on {
+        place = set::get().profile().map_or("AWS".into(), |p| format!("{p}  {}", app.aws.region().unwrap_or_default()));
     } else if app.items.on {
         place = "Azure DevOps".into();
     } else if app.pipes.on {
@@ -416,6 +425,9 @@ fn draw_sessions(app: &mut App, buf: &mut Buffer, area: Rect) {
     // Better a short one than none, with four tabs beside it.
     let short = |s: &str| s.split(' ').take(2).collect::<Vec<_>>().join(" ");
     let (asking, wanting) = if end + 2 + width(&asking) + width(&wanting) > head.width { (short(&asking), short(&wanting)) } else { (asking, wanting) };
+    // With five, there may only be room for the number.
+    let tight = |s: String| if end + 1 + width(&asking) + width(&wanting) > head.width { s.replace(' ', "") } else { s };
+    let (asking, wanting) = (tight(asking.clone()), tight(wanting.clone()));
     if end + 1 + width(&asking) + width(&wanting) <= head.width {
         let x = put(buf, head, head.width - width(&asking) - width(&wanting), 0, &asking, fg(AMBER));
         put(buf, head, x, 0, &wanting, fg(RESEARCH));
@@ -1080,6 +1092,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
         ("i", "ticket"),
         ("N", "next step"),
         ("T", if app.items.on { "sessions" } else { "tickets" }),
+        ("A", if app.aws.on { "sessions" } else { "AWS" }),
         ("e", "files"),
         ("d", "changes"),
         ("o", "overview"),
@@ -1102,6 +1115,7 @@ fn keys(app: &App) -> Vec<(String, &'static str)> {
     .filter(|(k, _)| match *k {
         "o" => app.prs.on,
         "r" | "l" | "T" => app.prs.remote.is_some(),
+        "A" => app.aws_here(),
         _ => true,
     })
     .map(|(k, w)| (k.to_string(), if app.prs.on && k == "c" { "Claude" } else { w }))
@@ -1248,6 +1262,9 @@ fn footer(app: &App, buf: &mut Buffer, area: Rect) {
         put_right(buf, area, 0, &format!("{first} more"), fg(DIM));
         return;
     }
+    if app.aws.on && !app.prefix {
+        return keys_and_more(buf, area, &aws::keys(app));
+    }
     if app.items.on && !app.prefix {
         return keys_and_more(buf, area, &items::keys(app));
     }
@@ -1353,23 +1370,48 @@ fn draw_dialog(app: &App, buf: &mut Buffer, all: Rect) -> Option<Position> {
                 ("i, N", "how far it has got, and its next step"),
                 ("w, R", "open on the web, refresh"),
             ];
-            let (name, file) = if app.items.on { ("In tickets", item) } else if app.pipes.on { ("In a pipeline", pipe) } else if app.prs.on { ("In a pull request", pr) } else { ("In a file", file) };
-            let a = popup(buf, all, 66, (keys.len() + file.len() + 7) as u16);
-            put(buf, a, 0, 0, &format!("After {}", set::prefix()), bold);
-            let mut y = 1;
-            for (k, what) in &keys {
-                put(buf, a, 0, y, k, bold);
-                put(buf, a, 12, y, what, fg(TEXT));
-                y += 1;
-            }
-            put(buf, a, 0, y + 1, name, bold);
-            y += 2;
-            for (k, what) in file {
-                put(buf, a, 0, y, k, bold);
-                put(buf, a, 12, y, what, fg(TEXT));
-                y += 1;
+            let cloud = [
+                ("Enter", "look closer, then its logs"),
+                ("L", "logs"),
+                ("/, F", "search, or show one group"),
+                ("c, o", "in the logs: give an error to Claude, or open its file"),
+                ("e", "in the logs: whether every environment has it"),
+                ("E, t", "in the logs: only errors, and how far back"),
+                ("P, w, R", "profile, open in AWS, refresh"),
+            ];
+            let (name, file) = if app.aws.on { ("In AWS", cloud) } else if app.items.on { ("In tickets", item) } else if app.pipes.on { ("In a pipeline", pipe) } else if app.prs.on { ("In a pull request", pr) } else { ("In a file", file) };
+            // Side by side if they're too long for the window.
+            let beside = (keys.len() + file.len() + 7) as u16 > all.height.saturating_sub(4) && all.width >= 124;
+            let rows = if beside { keys.len().max(file.len()) + 5 } else { keys.len() + file.len() + 7 };
+            let a = popup(buf, all, if beside { 120 } else { 66 }, rows as u16);
+            let list = |buf: &mut Buffer, a: Rect, y: u16, name: &str, all: &[(String, &str)]| {
+                put(buf, a, 0, y, name, bold);
+                for (i, (k, what)) in all.iter().enumerate() {
+                    put(buf, a, 0, y + 1 + i as u16, k, bold);
+                    put(buf, a, 12, y + 1 + i as u16, what, fg(TEXT));
+                }
+                y + all.len() as u16 + 1
+            };
+            let file = file.map(|(k, what)| (k.to_string(), what));
+            let mut y = list(buf, a, 0, &format!("After {}", set::prefix()), &keys);
+            if beside {
+                list(buf, Rect { x: a.x + 46, width: a.width - 46, ..a }, 0, name, &file);
+            } else {
+                y = list(buf, a, y + 1, name, &file);
             }
             put(buf, a, 0, y + 1, "Drag the dividers to resize. Any key closes this.", fg(DIM));
+            None
+        }
+        Dialog::Profiles(at) => {
+            aws::draw_profile_dialog(app, buf, all, *at);
+            None
+        }
+        Dialog::Suggest(s) => {
+            aws::draw_suggest(app, buf, all, s);
+            None
+        }
+        Dialog::Give(g) => {
+            aws::draw_give(app, buf, all, g);
             None
         }
         Dialog::Agree => {

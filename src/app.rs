@@ -1,5 +1,6 @@
 //! State, and what each key, click and background update does to it.
 mod any;
+mod aws;
 mod chats;
 mod items;
 mod next;
@@ -45,7 +46,10 @@ pub use pipes::{Approve, LogRow, PipeNews, PipeTab, Pipes};
 #[cfg(test)]
 pub use pipes::Overview;
 pub use prs::{News, PrTab, Prs, review_command};
-pub use settings::{Page, Row as SettingRow, rows as setting_rows};
+pub use aws::{Aws, AwsNews, AwsRow, Everywhere, Give, LogView, Suggest, hours_said, when};
+#[cfg(test)]
+pub use aws::Look;
+pub use settings::{Bit, Page, Row as SettingRow, rows as setting_rows};
 pub use chats::Chats;
 pub use items::{Board, BoardPick, Edit, ItemDialog, ItemNews, Items, ListRow, is_board};
 pub use next::{Act, Next};
@@ -77,6 +81,7 @@ pub enum Msg {
     News(News),
     Pipes(PipeNews),
     Items(ItemNews),
+    Aws(AwsNews),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -116,6 +121,10 @@ pub enum Button {
     ItemSearch,
     /// Pick which board to show.
     ItemBoard,
+    AwsList,
+    AwsSearch,
+    /// Show one group of environments.
+    AwsOnly,
     PipeTab(PipeTab),
     Approve,
 }
@@ -160,6 +169,12 @@ pub enum Dialog {
     Approve(Approve),
     Vote { at: usize, confirming: bool, sending: bool },
     Help,
+    /// Which of your AWS profiles to use.
+    Profiles(usize),
+    /// Patterns for your names in AWS, to use or not.
+    Suggest(Suggest),
+    /// An error from the logs, for Claude.
+    Give(Give),
     /// The repository has commands of its own for Claude to run.
     Agree,
     Quit,
@@ -510,6 +525,7 @@ pub struct App {
     pub prs: Prs,
     pub pipes: Pipes,
     pub items: Items,
+    pub aws: Aws,
     /// When Shift was last tapped, with nothing pressed since.
     shift: Option<Instant>,
     /// Changes you've marked as seen, by `FileDiff::id`.
@@ -600,6 +616,7 @@ impl App {
         app.diffs = Some(diffs);
         app.show_source = set::get().is(Id::Markdown, set::SOURCE);
         app.use_azure();
+        app.start_aws();
         app.watch_current();
         (app, rx)
     }
@@ -621,6 +638,7 @@ impl App {
             prs: Prs::default(),
             pipes: Pipes::default(),
             items: Items::default(),
+            aws: Aws::default(),
             shift: None,
             seen: std::collections::HashSet::new(),
             buttons: vec![],
@@ -872,6 +890,9 @@ impl App {
             }
             Button::PipeList => self.show_pipes(),
             Button::ItemList => self.show_items(),
+            Button::AwsList => self.show_aws(),
+            Button::AwsSearch => self.aws_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)),
+            Button::AwsOnly => self.aws_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::NONE)),
             Button::ItemSearch => self.items.typing = true,
             Button::ItemBoard => self.items_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::NONE)),
             Button::PipeTab(t) => self.show_pipe_tab(t),
@@ -1043,6 +1064,10 @@ impl App {
                 self.news(n);
                 self.find_anything();
             }
+            Msg::Aws(n) => {
+                self.aws_news(n);
+                self.find_anything();
+            }
             Msg::Items(n) => {
                 self.item_news(n);
                 self.find_anything();
@@ -1158,7 +1183,7 @@ impl App {
         let wanted = set::get().on(Id::Alerts);
         for (id, l) in self.live.iter().filter(|_| wanted) {
             let stopped = l.status != Status::Working && was.get(id).is_some_and(|w| w.status == Status::Working);
-            let looking = self.focused && self.settings.is_none() && !self.pipes.on && !self.items.on && !self.shell_on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
+            let looking = self.focused && self.settings.is_none() && !self.pipes.on && !self.items.on && !self.aws.on && !self.shell_on && !self.on_ticket() && self.file.is_none() && !self.reviewing && self.selected.as_ref() == Some(id);
             if stopped
                 && !looking
                 && let Some(s) = self.all.iter().find(|s| &s.id == id)
@@ -1177,7 +1202,7 @@ impl App {
         if self.settings.is_some() || !set::get().on(Id::Spinner) {
             return false;
         }
-        if self.items.on {
+        if self.items.on || self.aws.on {
             return false;
         }
         if self.pipes.on {
@@ -1535,6 +1560,7 @@ impl App {
         self.tick_prs();
         self.tick_pipes();
         self.tick_items();
+        self.tick_aws();
         self.tick_shells();
         if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6)) {
             self.toast = None;
@@ -1582,6 +1608,8 @@ impl App {
             None => {
                 if self.settings.is_some() {
                     self.settings_paste(text);
+                } else if self.aws.on {
+                    self.aws_paste(text);
                 } else if self.items.on {
                     self.items_paste(text);
                 } else if self.on_shell() {
@@ -1610,7 +1638,7 @@ impl App {
         if std::mem::take(&mut self.prefix) {
             // Twice sends one to Claude, which uses Ctrl-G for "open in editor".
             return match first {
-                true if self.pipes.on || self.items.on || self.settings.is_some() => {}
+                true if self.pipes.on || self.items.on || self.aws.on || self.settings.is_some() => {}
                 true => self.pane_key(k),
                 false => self.command(k),
             };
@@ -1619,6 +1647,8 @@ impl App {
             self.prefix = true;
         } else if self.settings.is_some() {
             self.settings_key(k);
+        } else if self.aws.on {
+            self.aws_key(k);
         } else if self.items.on {
             self.items_key(k);
         } else if self.pipes.on {
@@ -1638,6 +1668,9 @@ impl App {
         if self.items.on && !matches!(k.code, KeyCode::Char(' ' | ',' | 'T' | 'm' | '?' | 'q' | 't')) {
             self.items.on = false;
         }
+        if self.aws.on && !matches!(k.code, KeyCode::Char(' ' | ',' | 'A' | 'm' | '?' | 'q' | 't')) {
+            self.aws.on = false;
+        }
         if self.pipes.on && !matches!(k.code, KeyCode::Char(' ' | ',' | 'l' | 'b' | 'm' | '?' | 'q' | 't')) {
             self.leave_pipes();
         }
@@ -1656,6 +1689,8 @@ impl App {
             KeyCode::Char('d') => self.show_changes_tab(),
             KeyCode::Char('l') if self.pipes.on => self.leave_pipes(),
             KeyCode::Char('l') => self.show_pipes(),
+            KeyCode::Char('A') if self.aws.on => self.aws.on = false,
+            KeyCode::Char('A') => self.show_aws(),
             KeyCode::Char('T') if self.items.on => self.items.on = false,
             KeyCode::Char('T') => self.show_items(),
             KeyCode::Char('r') if self.prs.on => self.leave_prs(),
@@ -2118,6 +2153,9 @@ impl App {
                 _ => {}
             },
             Some(Dialog::Board(_)) => self.board_key(k),
+            Some(Dialog::Profiles(_)) => self.profiles_key(k),
+            Some(Dialog::Suggest(_)) => self.suggest_key(k),
+            Some(Dialog::Give(_)) => self.give_key(k),
             Some(Dialog::Item(_)) => {}
             // While you're finding a ticket, the arrows and Enter are for the ones it found.
             Some(Dialog::New(n)) if n.field == Field::Ticket && !n.find.is_empty() && !ctrl => match k.code {
@@ -2298,6 +2336,9 @@ impl App {
         };
         if self.items.on {
             return self.items_mouse(m);
+        }
+        if self.aws.on {
+            return self.aws_mouse(at, click, wheel);
         }
         if self.pipes.on {
             return self.pipe_mouse(at, click, wheel);

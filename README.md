@@ -12,6 +12,7 @@
   <a href="docs/guide.md">Guide</a> ·
   <a href="docs/tickets.md">Tickets</a> ·
   <a href="docs/azure-devops.md">Azure DevOps</a> ·
+  <a href="docs/aws.md">AWS</a> ·
   <a href="docs/settings.md">Settings</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -32,7 +33,7 @@ you're used to still works.
 - **Follow it up.** Your comments stay beside the code and say whether those lines have changed since.
 - **Know where each ticket is.** See its phase and checks, and start the next step with one key.
 - **Find anything.** One menu for sessions, files, text and actions, and a search through every old chat.
-- **Finish the job.** Review pull requests and approve deploys from Azure DevOps.
+- **Finish the job.** Review pull requests, approve deploys from Azure DevOps, and see what's live in AWS.
 
 ## Install
 
@@ -114,6 +115,13 @@ pipeline and approve its stages.
 
 ![A deploy's stages, two of them waiting for approval](docs/screenshots/pipelines.svg)
 
+### Know what's live, and what's broken
+
+See how each AWS environment is doing and what it runs, look through its logs, and hand an error to Claude. coded works out
+your environments from the names of what's there, and only ever looks. [More about AWS](docs/aws.md)
+
+![Environments, with one whose reports are down](docs/screenshots/aws.svg)
+
 ## Good to know
 
 - **It starts out set up for how I work.** The ticket features expect plans in `docs/work` and the names of my own
@@ -133,6 +141,7 @@ pipeline and approve its stages.
 - [Tickets and plans](docs/tickets.md): progress, the next step and session names
 - [Settings](docs/settings.md): what you can change, for yourself or a whole team
 - [Azure DevOps](docs/azure-devops.md): tickets, pull requests and pipelines
+- [AWS](docs/aws.md): environments, versions, logs and whether a ticket is live
 - [How it works](docs/how-it-works.md): what it reads and writes, and working on the code
 
 ---

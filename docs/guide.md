@@ -35,6 +35,7 @@ Click a session, ticket, folder or file, or press Ctrl-G and then:
 | `e` | the Files tab (arrows, Enter) |
 | `d` | the Changes tab |
 | `T` | [tickets](azure-devops.md#tickets), and back to sessions |
+| `A` | [AWS](aws.md), and back to sessions |
 | `r` | pull requests, and back to sessions |
 | `o` | a pull request's overview |
 | `l` | pipelines, and back to sessions |
@@ -139,7 +140,7 @@ and settings.
 ![Searching for "gift" finds a session, a pull request, files and lines of text](screenshots/anything.svg)
 
 - Before you type, it shows what's waiting for you, then recent sessions and the tabs.
-- Type a tab's name to go there: Sessions, Tickets, PRs, Pipelines, Changes, Files or Chat.
+- Type a tab's name to go there: Sessions, Tickets, PRs, Pipelines, AWS, Changes, Files or Chat.
 - Tab narrows it to one kind. Up and Down move, Enter opens and Esc closes.
 - Files match on a few letters of their name, so `gcs` finds `GiftCardStore.cs`. Text needs three letters or
   more.

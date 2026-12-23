@@ -188,7 +188,7 @@ impl App {
             return self.say("Pipelines need a repository whose origin is in Azure DevOps.");
         }
         self.leave_prs();
-        self.items.on = false;
+        (self.items.on, self.aws.on) = (false, false);
         self.pipes.on = true;
         self.focus = Focus::Main;
         if self.pipes.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
@@ -201,7 +201,7 @@ impl App {
 
     /// Leaves tickets too, as whatever comes next is on show in place of either.
     pub(super) fn leave_pipes(&mut self) {
-        (self.pipes.on, self.items.on) = (false, false);
+        (self.pipes.on, self.items.on, self.aws.on) = (false, false, false);
     }
 
     fn ask_pipes(&self, job: PipeJob) {
@@ -648,8 +648,12 @@ impl App {
         };
         let pipeline = self.pipes.list.iter().flatten().find(|p| p.id == run.pipeline).map_or(String::new(), |p| p.name.clone());
         let text = why_request(&pipeline, &run, &stage, &step, lines);
+        self.start_with(format!("Run {} - {} - Why it failed", run.number, stage.name), text, "The log goes in Claude's prompt. Press Enter there to send it.");
+    }
+
+    /// Starts a session in the main folder with this in its prompt, for you to send.
+    pub(super) fn start_with(&mut self, title: String, text: String, say: &str) {
         let (id, dir) = (uuid(), self.root.clone());
-        let title = format!("Run {} - {} - Why it failed", run.number, stage.name);
         let args = vec!["--session-id".to_string(), id.clone(), "--name".into(), title.clone()];
         let s = Session {
             id: id.clone(),
@@ -670,7 +674,7 @@ impl App {
         self.launch(id.clone(), args, &dir);
         if self.terms.contains_key(&id) {
             self.leave_in_prompt(id.clone(), text);
-            self.say("The log goes in Claude's prompt. Press Enter there to send it.");
+            self.say(say);
         }
         self.select(id, false);
     }

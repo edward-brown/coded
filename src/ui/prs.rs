@@ -7,27 +7,35 @@ use crate::viewer::Marks;
 
 /// Tabs at the top of the left side, if there are pull requests to switch to.
 pub fn draw_switch(app: &mut App, buf: &mut Buffer, head: Rect) -> u16 {
-    if app.prs.remote.is_none() {
+    let (azure, cloud) = (app.prs.remote.is_some(), app.aws_here());
+    if !azure && !cloud {
         return put(buf, head, 0, 0, "Sessions", fg(DIM));
     }
     let count = app.prs.list.as_ref().map_or(0, Vec::len);
     let prs = if count > 0 { format!("PRs {count}") } else { "PRs".into() };
     let on = match (app.items.on, app.prs.on, app.pipes.on) {
-        (true, ..) => 1,
-        (_, _, true) => 3,
-        (_, true, _) => 2,
-        _ => 0,
+        _ if app.aws.on => Button::AwsList,
+        (true, ..) => Button::ItemList,
+        (_, _, true) => Button::PipeList,
+        (_, true, _) => Button::PrList(true),
+        _ => Button::PrList(false),
     };
-    let tabs = [("Sessions", Button::PrList(false)), ("Tickets", Button::ItemList), (prs.as_str(), Button::PrList(true)), ("Pipelines", Button::PipeList)];
+    let mut tabs = vec![("Sessions", Button::PrList(false))];
+    if azure {
+        tabs.extend([("Tickets", Button::ItemList), (prs.as_str(), Button::PrList(true)), ("Pipelines", Button::PipeList)]);
+    }
+    if cloud {
+        tabs.push(("AWS", Button::AwsList));
+    }
     // Closer together, if that's what it takes.
     let gap = if tabs.iter().map(|t| width(t.0) + 2).sum::<u16>() <= head.width { 2 } else { 1 };
     let mut end = 0;
     for (i, (text, button)) in tabs.into_iter().enumerate() {
         let from = if i > 0 { end + gap } else { 0 };
-        let style = if i == on { fg(WHITE).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { fg(DIM) };
+        let style = if button == on { fg(WHITE).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { fg(DIM) };
         end = put(buf, head, from, 0, text, style);
         // How many approvals are waiting, wherever you are.
-        if i == 3 && app.pipes.all_for_you() > 0 {
+        if button == Button::PipeList && app.pipes.all_for_you() > 0 {
             end = put(buf, head, end + 1, 0, &app.pipes.all_for_you().to_string(), fg(AMBER));
         }
         app.buttons.push((Rect { x: head.x + from, y: head.y, width: end - from, height: 1 }, button));

@@ -94,7 +94,7 @@ impl App {
     }
 
     pub fn on_overview(&self) -> bool {
-        self.prs.on && self.prs.tab == PrTab::Overview && self.file.is_none()
+        self.prs.on && !self.aws.on && self.prs.tab == PrTab::Overview && self.file.is_none()
     }
 
     /// Claude's session for a pull request, newest first.
@@ -112,7 +112,7 @@ impl App {
         if self.prs.remote.is_none() {
             return self.say("Pull requests need a repository whose origin is in Azure DevOps.");
         }
-        self.items.on = false;
+        (self.items.on, self.aws.on) = (false, false);
         if self.prs.on {
             return;
         }

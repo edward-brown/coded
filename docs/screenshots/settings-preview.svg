@@ -311,14 +311,14 @@
 <path d="M801.4 184.0V205.0" stroke="#343944" stroke-width="1"/>
 <text x="822.4" y="199.0" fill="#7fd1c1" textLength="117.6">214-gift-cards</text>
 <rect x="805.6" y="205.0" width="420.0" height="21.5" fill="#1a1d23"/>
-<text x="24.4" y="220.0" fill="#d8dbe2" textLength="33.6">Look</text>
+<text x="24.4" y="220.0" fill="#d8dbe2" textLength="25.2">AWS</text>
 <path d="M280.6 205.0V226.0" stroke="#343944" stroke-width="1"/>
 <text x="293.2" y="220.0" fill="#d8dbe2" textLength="33.6">Plan</text>
 <text x="335.2" y="220.0" fill="#d8dbe2" textLength="33.6">file</text>
 <text x="545.2" y="220.0" fill="#7fd1c1" textLength="58.8">plan.md</text>
 <path d="M801.4 205.0V226.0" stroke="#343944" stroke-width="1"/>
 <rect x="805.6" y="226.0" width="420.0" height="21.5" fill="#1a1d23"/>
-<text x="24.4" y="241.0" fill="#d8dbe2" textLength="33.6">Keys</text>
+<text x="24.4" y="241.0" fill="#d8dbe2" textLength="33.6">Look</text>
 <path d="M280.6 226.0V247.0" stroke="#343944" stroke-width="1"/>
 <text x="293.2" y="241.0" fill="#d8dbe2" textLength="67.2">Research</text>
 <text x="368.8" y="241.0" fill="#d8dbe2" textLength="33.6">file</text>
@@ -331,6 +331,7 @@
 <text x="1024.0" y="241.0" fill="#a3a9b5" textLength="16.8">by</text>
 <text x="1049.2" y="241.0" fill="#a3a9b5" textLength="16.8">Ed</text>
 <rect x="805.6" y="247.0" width="420.0" height="21.5" fill="#1a1d23"/>
+<text x="24.4" y="262.0" fill="#d8dbe2" textLength="33.6">Keys</text>
 <path d="M280.6 247.0V268.0" stroke="#343944" stroke-width="1"/>
 <path d="M801.4 247.0V268.0" stroke="#343944" stroke-width="1"/>
 <text x="822.4" y="262.0" fill="#8fd19e" textLength="8.4">✓</text>

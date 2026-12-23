@@ -79,7 +79,7 @@ fn lines(app: &App, t: &Ticket) -> Vec<Line> {
     let begun = phases.iter().flat_map(|p| &p.tasks).any(|t| t.0);
     out.push(match next {
         _ if phases.is_empty() => step(later, "Build", "no phases yet", none()),
-        None => step(done, "Build", &format!("all {} phases", phases.len()), none()),
+        None => step(done, "Build", &if phases.len() == 1 { "1 phase, finished".to_string() } else { format!("all {} phases", phases.len()) }, none()),
         Some(_) if begun => step(now, "Build", &format!("{ticked} of {} phases done", phases.len()), none()),
         Some(_) => step(later, "Build", &format!("{} phases, not started", phases.len()), none()),
     });
@@ -113,6 +113,29 @@ fn lines(app: &App, t: &Ticket) -> Vec<Line> {
         _ if app.prs.remote.is_some() && app.prs.list.is_none() => step(later, "PR", "checking Azure DevOps", none()),
         _ => step(later, "PR", "none open", none()),
     });
+    if stage == Some(Stage::Merged) && app.aws_here() && set::get().profile().is_some() {
+        match aws::live_lines(app, &t.id) {
+            Some((have, of, groups)) => {
+                let mark = |have, of| if have == of { done } else if have > 0 { now } else { later };
+                let said = match have {
+                    0 => "nowhere yet".to_string(),
+                    n if n == of => format!("in all {of} environments"),
+                    n => format!("in {n} of {of} environments"),
+                };
+                out.push(step(mark(have, of), "Live", &said, none()));
+                if have > 0 && have < of {
+                    for (name, have, of, which) in groups {
+                        let m = mark(have, of);
+                        let which = if have < of && have > 0 { format!("   {}{}", which.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if have > 3 { ", …" } else { "" }) } else { String::new() };
+                        out.push(Line { left: vec![(fg(m.0), format!("    {} ", m.1)), (fg(TEXT), format!("{name:<14}")), (fg(DIM), format!("{have} of {of}{which}"))], ..Line::default() });
+                    }
+                }
+            }
+            None if app.aws.signed_out => out.push(step(later, "Live", "sign in to AWS to see where", none())),
+            None if app.aws.live.contains_key(&t.id) => out.push(step(later, "Live", "can't tell which commit each version is", none())),
+            None => out.push(step(later, "Live", "checking AWS", none())),
+        }
+    }
     if let Some(i) = app.items.for_ticket(&t.id) {
         let over = stage == Some(Stage::Merged);
         let (glyph, colour) = items::mark(&i.status);

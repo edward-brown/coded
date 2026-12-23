@@ -315,11 +315,11 @@
 <text x="24.4" y="199.0" fill="#d8dbe2" textLength="42.0">Azure</text>
 <text x="74.8" y="199.0" fill="#d8dbe2" textLength="50.4">DevOps</text>
 <path d="M280.6 184.0V205.0" stroke="#343944" stroke-width="1"/>
-<text x="24.4" y="220.0" fill="#d8dbe2" textLength="33.6">Look</text>
+<text x="24.4" y="220.0" fill="#d8dbe2" textLength="25.2">AWS</text>
 <path d="M280.6 205.0V226.0" stroke="#343944" stroke-width="1"/>
 <text x="293.2" y="220.0" fill="#ffffff" font-weight="bold" textLength="67.2">Starting</text>
 <text x="368.8" y="220.0" fill="#ffffff" font-weight="bold" textLength="67.2">sessions</text>
-<text x="24.4" y="241.0" fill="#d8dbe2" textLength="33.6">Keys</text>
+<text x="24.4" y="241.0" fill="#d8dbe2" textLength="33.6">Look</text>
 <path d="M280.6 226.0V247.0" stroke="#343944" stroke-width="1"/>
 <text x="293.2" y="241.0" fill="#d8dbe2" textLength="25.2">Let</text>
 <text x="326.8" y="241.0" fill="#d8dbe2" textLength="50.4">Claude</text>
@@ -327,6 +327,7 @@
 <text x="419.2" y="241.0" fill="#d8dbe2" textLength="50.4">Chrome</text>
 <text x="604.0" y="241.0" fill="#a3a9b5" textLength="25.2">off</text>
 <text x="1158.4" y="241.0" fill="#f2b866" textLength="58.8">changed</text>
+<text x="24.4" y="262.0" fill="#d8dbe2" textLength="33.6">Keys</text>
 <path d="M280.6 247.0V268.0" stroke="#343944" stroke-width="1"/>
 <text x="293.2" y="262.0" fill="#d8dbe2" textLength="42.0">Start</text>
 <text x="343.6" y="262.0" fill="#d8dbe2" textLength="16.8">in</text>

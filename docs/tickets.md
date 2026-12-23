@@ -27,6 +27,7 @@ Click the ticket, or press Ctrl-G `i`, for the whole picture:
 - Up and Down move between phases, to see their tasks and checks. It opens on the one finished last.
 - `p` opens the plan at that phase, `d` opens the changes and Enter opens the session.
 - Clicking an open ticket again closes it in the list.
+- Once it's merged, it says which of your [AWS environments](aws.md#is-my-ticket-live-yet) have it.
 - If it's an open ticket in Azure DevOps, its status there is shown too, and `t` changes it. Once it's merged, `t`
   offers to close it. See [Azure DevOps tickets](azure-devops.md#tickets).
 

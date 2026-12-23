@@ -23,6 +23,8 @@ pub fn draw(app: &App, buf: &mut Buffer, all: Rect, a: &Any) -> Position {
         let none = match FILTERS[a.filter].0 {
             _ if a.busy => "Looking",
             "Tickets" | "PRs" | "Pipelines" if !azure => "This repository isn't in Azure DevOps.",
+            "AWS" if !app.aws_here() => "Settings, AWS says how to set it up.",
+            "AWS" if app.aws.things.is_none() => "The AWS tab hasn't been opened yet.",
             "Tickets" if app.items.list.is_none() => "Asking Azure DevOps",
             "PRs" if app.prs.list.is_none() => "Asking Azure DevOps",
             "Pipelines" if app.pipes.list.is_none() => "Asking Azure DevOps",
@@ -47,6 +49,7 @@ pub fn draw(app: &App, buf: &mut Buffer, all: Rect, a: &Any) -> Position {
             }
             Go::Item(id) => app.items.known(*id).map_or(("", DIM), |i| items::mark(&i.status)),
             Go::Pr(id) => app.prs.list.iter().flatten().find(|p| p.id == *id).map_or(("", DIM), |p| prs::mark(app, p)),
+            Go::Env(key) => app.aws.env(key).map_or(("", DIM), |e| aws::look(app, e).0),
             Go::Pipeline(id) => app.pipes.pipeline_state(*id).map_or(("", DIM), |s| pipes::mark(s, app.frame)),
             _ => ("", DIM),
         };

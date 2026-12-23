@@ -324,7 +324,7 @@ impl App {
             return self.say("Tickets need a repository whose origin is in Azure DevOps.");
         }
         self.leave_prs();
-        self.pipes.on = false;
+        (self.pipes.on, self.aws.on) = (false, false);
         (self.items.on, self.items.follow, self.focus) = (true, true, Focus::Main);
         if self.items.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
             self.refresh_items();

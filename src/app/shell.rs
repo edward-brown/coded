@@ -36,7 +36,7 @@ impl Picked {
 impl App {
     /// The terminal is in the main pane.
     pub fn on_shell(&self) -> bool {
-        self.shell_on && !self.prs.on && !self.pipes.on && !self.items.on && self.file.is_none() && !self.reviewing && !self.on_ticket() && self.current().is_some()
+        self.shell_on && !self.prs.on && !self.pipes.on && !self.items.on && !self.aws.on && self.file.is_none() && !self.reviewing && !self.on_ticket() && self.current().is_some()
     }
 
     /// What's on show was opened from the terminal, which is where Esc goes.

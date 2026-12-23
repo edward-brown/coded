@@ -4,6 +4,27 @@ What changed in each version of coded, newest first. `coded --version` shows whi
 
 Versions before 0.6.0 were numbered afterwards, so those builds all call themselves 0.1.0.
 
+## 0.23.0 - 2026-12-23
+
+### Added
+
+- An AWS tab, on Ctrl-G `A`. See how each environment is doing, what version it runs and what's happened to it lately, with
+  the ones that need a look first. It only looks, and can't change anything.
+- Logs, with errors first. Open the file an error came from, see whether every environment has it, or give it to Claude
+  with emails, addresses and keys hidden. Errors from live customers don't go to Claude unless you allow it.
+- An AWS section in the settings, which works out your environments from the names of what's there. It's kept in
+  `.coded.toml`, so your team only have to pick a profile.
+- Once a ticket is merged, its page says which environments it's live in.
+- The anything menu finds environments.
+
+### Changed
+
+- The list of keys goes in two columns if it's too long for the window.
+
+### Fixed
+
+- Putting right a setting that was refused no longer shows the old problem.
+
 ## 0.22.0 - 2026-12-23
 
 ### Added

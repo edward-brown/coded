@@ -14,7 +14,7 @@ pub struct Ticket {
 impl App {
     /// A ticket's page is in the main pane.
     pub fn on_ticket(&self) -> bool {
-        self.ticket.is_some() && !self.prs.on && !self.pipes.on && !self.items.on && self.file.is_none() && !self.reviewing
+        self.ticket.is_some() && !self.prs.on && !self.pipes.on && !self.items.on && !self.aws.on && self.file.is_none() && !self.reviewing
     }
 
     pub fn stage(&self, ticket: &str) -> Option<Stage> {
@@ -49,6 +49,7 @@ impl App {
             Some(n) => n,
             None => p.phases.len().saturating_sub(1),
         });
+        self.want_live(&id);
         self.ticket = Some(Ticket { id, at, scroll: 0, follow: true });
         self.fetch_prs_for_ticket();
         self.want_items();

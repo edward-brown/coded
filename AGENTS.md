@@ -6,7 +6,7 @@ Every change that alters what someone sees or does in coded also updates its doc
    the middle number for something new and the last one for fixes. If the top version hasn't been
    committed yet, add to that one instead. Write what someone using coded will notice, not how it works.
 2. Update the page in `docs` that covers it: `guide.md` for keys, marks and everything in general,
-   `tickets.md`, `azure-devops.md`, `settings.md`, or `how-it-works.md` for what it reads and writes and the file table.
+   `tickets.md`, `azure-devops.md`, `aws.md`, `settings.md`, or `how-it-works.md` for what it reads and writes and the file table.
    `README.md` is the front page. Keep it short, and only change it for something a newcomer should know.
 3. Run `UPDATE_SCREENSHOTS=1 cargo test screenshots`, then look at the SVGs in `docs/screenshots`.
 4. For something new worth seeing, add a screenshot to `src/screenshots.rs` and the page that covers it.

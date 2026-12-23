@@ -2,12 +2,13 @@
 //!
 //! Yours are in `~/.config/coded/settings.toml`. A repository can have its own in `.coded.toml`, which
 //! everyone working on it gets. Yours win. To add a setting, add it to `Id` and `ALL`, then use it.
+use crate::envs::{self, Config, Group, Kind, Own, Part as EnvPart};
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Id {
@@ -35,6 +36,9 @@ pub enum Id {
     Review,
     Approvals,
     StartBoard,
+    Aws,
+    Region,
+    LiveErrors,
     DiffColours,
     Spinner,
     Prefix,
@@ -48,12 +52,13 @@ pub enum Section {
     Tickets,
     Next,
     Azure,
+    Aws,
     Look,
     Keys,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [Section::General, Section::Types, Section::Tickets, Section::Next, Section::Azure, Section::Look, Section::Keys];
+    pub const ALL: [Section; 8] = [Section::General, Section::Types, Section::Tickets, Section::Next, Section::Azure, Section::Aws, Section::Look, Section::Keys];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -62,6 +67,7 @@ impl Section {
             Section::Tickets => "Tickets and plans",
             Section::Next => "Next steps",
             Section::Azure => "Azure DevOps",
+            Section::Aws => "AWS",
             Section::Look => "Look",
             Section::Keys => "Keys",
         }
@@ -128,7 +134,7 @@ macro_rules! spec {
     };
 }
 
-pub const ALL: [Spec; 28] = [
+pub const ALL: [Spec; 31] = [
     spec!(Alerts, ("general", "notifications"), General, "When Claude needs you", "Notifications", "Tells you when a session finishes or asks something, unless you're looking at it.", "alerts desktop sound", How::Switch, Me, ON),
     spec!(Questions, ("general", "mark_questions"), General, "When Claude needs you", "Mark sessions ending in a question", "Lists them under Happening now with the question, for a day or until you reply.", "asked reply waiting", How::Switch, Me, ON),
     spec!(Chrome, ("general", "chrome"), General, "Starting sessions", "Let Claude use Chrome", "Claude can open and control your browser when you ask. It takes up some of each session's context.", "browser", How::Switch, Me, ON),
@@ -153,6 +159,9 @@ pub const ALL: [Spec; 28] = [
     spec!(Review, ("pull_requests", "review"), Azure, "Pull requests", "Review one with", "What Claude runs when you press r on a pull request.", "command skill", How::Text(template_ok), IfAgreed, "/cs-pr-review {pr}"),
     spec!(Approvals, ("pull_requests", "approval_notifications"), Azure, "Pipelines", "Tell me when one needs approval", "A notification, once you've opened Pipelines. You always confirm before coded approves anything.", "alerts deploy", How::Switch, Me, ON),
     spec!(StartBoard, ("tickets", "start_work_board"), Azure, "Tickets", "Starting work moves it to", "A board or backlog by name, such as Now. Empty leaves it where it is. You see it before it happens.", "backlog iteration sprint assign", How::Text(any_ok), Anyone, ""),
+    spec!(Aws, ("aws", "show_tab"), Aws, "", "Use AWS", "Shows your environments, once you've said what they're made of below. It uses the aws command, and only looks.", "amazon cloud environments tab", How::Switch, Anyone, ON),
+    spec!(Region, ("aws", "region"), Aws, "", "Region", "Such as eu-west-2. Empty uses the one that goes with your profile.", "amazon", How::Text(region_ok), Anyone, ""),
+    spec!(LiveErrors, ("aws", "live_errors_to_claude"), Aws, "", "Let Claude see live errors", "Off stops c in the logs of an environment marked live. Emails, addresses and keys are always hidden, but names may not be.", "privacy logs", How::Switch, Me, OFF),
     spec!(DiffColours, ("look", "changes"), Look, "", "Changes", "Blue and orange are easier to tell apart if you're colour-blind.", "colours diff added removed", How::Choice(&[GREEN_RED, BLUE_ORANGE]), Me, GREEN_RED),
     spec!(Spinner, ("look", "spinner"), Look, "", "Spinner", "Turns beside a session while Claude works. Off shows a still dot.", "animation movement", How::Switch, Me, ON),
     spec!(Prefix, ("keys", "first_key"), Keys, "", "First key", "Pressed before the other keys. Twice sends it on to Claude.", "ctrl shortcut prefix tmux", How::Choice(&["Ctrl-G", "Ctrl-A", "Ctrl-B", "Ctrl-K", "Ctrl-T", "Ctrl-X"]), Me, "Ctrl-G"),
@@ -164,6 +173,13 @@ impl Id {
         // In the same order, which a test checks.
         &ALL[self as usize]
     }
+}
+
+fn region_ok(s: &str) -> Result<()> {
+    if !s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') || s.starts_with('-') {
+        bail!("it has to be a region, such as eu-west-2");
+    }
+    Ok(())
 }
 
 fn any_ok(_: &str) -> Result<()> {
@@ -301,6 +317,10 @@ struct Layer {
     changed: Option<SystemTime>,
     values: HashMap<Id, String>,
     types: Vec<(String, Vec<(Part, String)>)>,
+    /// What environments are made of. Only a repository's file has this, as another one's would be different.
+    aws: Config,
+    /// Which AWS profile to use, by repository. Only yours has these.
+    profiles: HashMap<String, String>,
     /// Why it couldn't be read. Nothing is saved to it until that's put right.
     broken: Option<String>,
     problems: Vec<String>,
@@ -446,6 +466,110 @@ impl Settings {
     pub fn type_from(&self, t: usize) -> From {
         let has = |l: &Layer| self.types.get(t).is_some_and(|t| l.types.iter().any(|(k, _)| *k == t.key));
         if has(&self.mine) { From::Mine } else if has(&self.repo) { From::Repo } else { From::Default }
+    }
+
+    /// What an environment is made of.
+    pub fn aws(&self) -> &Config {
+        &self.repo.aws
+    }
+
+    /// The AWS profile you picked for this repository.
+    pub fn profile(&self) -> Option<&str> {
+        self.mine.profiles.get(self.root.to_string_lossy().as_ref()).map(String::as_str)
+    }
+
+    pub fn set_profile(&mut self, to: &str) -> Result<()> {
+        if to.is_empty() || to.starts_with('-') || to.chars().any(char::is_control) {
+            bail!("{to} can't be a profile");
+        }
+        let root = self.root.to_string_lossy().into_owned();
+        self.edit(false, |doc| put(doc, &["aws", "profiles", &root], Some(value(to))))?;
+        if self.edit_in_memory(false) {
+            self.mine.profiles.insert(root, to.into());
+        }
+        Ok(())
+    }
+
+    /// Changes, adds or takes out one part of an environment, keeping its place in the list.
+    pub fn set_part(&mut self, at: Option<usize>, to: Option<EnvPart>) -> Result<()> {
+        if let Some(p) = &to {
+            envs::title_ok(&p.name)?;
+            envs::pattern_ok(&p.names)?;
+            if !p.logs.is_empty() {
+                envs::pattern_ok(&p.logs)?;
+            }
+            if ["name", "leave_out"].contains(&p.name.as_str()) {
+                bail!("\"{}\" means something else in the file, so call it something different", p.name);
+            }
+            if self.aws().parts.iter().enumerate().any(|(i, o)| Some(i) != at && o.name.eq_ignore_ascii_case(&p.name)) {
+                bail!("there's already one called {}", p.name);
+            }
+        }
+        let old = at.and_then(|i| self.aws().parts.get(i)).map(|p| p.name.clone());
+        let new = to.map(|p| (p.name.clone(), part_item(&p)));
+        let renamed = old.clone().zip(new.as_ref().map(|n| n.0.clone())).filter(|(a, b)| a != b);
+        self.edit(true, |doc| {
+            replace(doc, "parts", old.as_deref(), new);
+            // What was set by hand goes by the part's name.
+            if let (Some((from, to)), Some(all)) = (renamed, doc.get_mut("aws").and_then(|a| a.get_mut("envs")).and_then(Item::as_table_like_mut)) {
+                for (_, e) in all.iter_mut() {
+                    if let Some(e) = e.as_table_like_mut()
+                        && let Some(v) = e.remove(&from)
+                    {
+                        e.insert(&to, v);
+                    }
+                }
+            }
+        })
+    }
+
+    pub fn set_group(&mut self, at: Option<usize>, to: Option<Group>) -> Result<()> {
+        if let Some(g) = &to {
+            envs::title_ok(&g.name)?;
+            envs::groups_ok(&g.envs)?;
+            if self.aws().groups.iter().enumerate().any(|(i, o)| Some(i) != at && o.name.eq_ignore_ascii_case(&g.name)) {
+                bail!("there's already one called {}", g.name);
+            }
+        }
+        let old = at.and_then(|i| self.aws().groups.get(i)).map(|g| g.name.clone());
+        let new = to.map(|g| (g.name.clone(), group_item(&g)));
+        self.edit(true, |doc| replace(doc, "groups", old.as_deref(), new))
+    }
+
+    /// What's set by hand for one environment. If that's nothing, it's taken out.
+    pub fn set_own(&mut self, to: Own) -> Result<()> {
+        if let Some(n) = &to.name {
+            envs::title_ok(n)?;
+        }
+        for name in to.parts.iter().filter_map(|p| p.1.as_ref()) {
+            envs::thing_ok(name)?;
+        }
+        let old = self.aws().own.iter().find(|o| o.key.eq_ignore_ascii_case(&to.key)).map(|o| o.key.clone());
+        let nothing = Own { key: to.key.clone(), ..Own::default() } == to;
+        let mut t = Table::new();
+        if let Some(n) = &to.name {
+            t.insert("name", value(n));
+        }
+        for (part, name) in &to.parts {
+            t.insert(part, name.as_ref().map_or(value(false), value));
+        }
+        if to.skip {
+            t.insert("leave_out", value(true));
+        }
+        let new = (!nothing).then(|| (old.clone().unwrap_or(to.key), Item::Table(t)));
+        self.edit(true, |doc| replace(doc, "envs", old.as_deref(), new))
+    }
+
+    /// Everything at once, for a repository that has none.
+    pub fn set_aws(&mut self, parts: &[EnvPart], groups: &[Group]) -> Result<()> {
+        self.edit(true, |doc| {
+            for p in parts {
+                replace(doc, "parts", None, Some((p.name.clone(), part_item(p))));
+            }
+            for g in groups {
+                replace(doc, "groups", None, Some((g.name.clone(), group_item(g))));
+            }
+        })
     }
 
     /// How many of yours are different from the defaults.
@@ -669,6 +793,77 @@ fn put(doc: &mut DocumentMut, path: &[&str], item: Option<Item>) {
     }
 }
 
+fn inline(all: &[(&str, toml_edit::Value)]) -> Item {
+    let mut t = InlineTable::new();
+    for (k, v) in all {
+        t.insert(*k, v.clone());
+    }
+    value(t)
+}
+
+fn part_item(p: &EnvPart) -> Item {
+    let mut all = vec![(p.kind.key(), p.names.as_str().into())];
+    if !p.logs.is_empty() {
+        all.push(("logs", p.logs.as_str().into()));
+    }
+    inline(&all)
+}
+
+fn group_item(g: &Group) -> Item {
+    let mut all = vec![("envs", toml_edit::Value::Array(envs::alternatives(&g.envs).collect()))];
+    if g.live {
+        all.push(("live", true.into()));
+    }
+    inline(&all)
+}
+
+/// Puts one thing in place of another in a table under `[aws]`, without moving it. The order means something.
+fn replace(doc: &mut DocumentMut, table: &str, old: Option<&str>, new: Option<(String, Item)>) {
+    if new.is_none() && doc.get("aws").and_then(|a| a.get(table)).is_none() {
+        return;
+    }
+    let aws = doc.entry("aws").or_insert_with(|| {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    });
+    let Some(aws) = aws.as_table_like_mut() else { return };
+    let all = aws.entry(table).or_insert_with(|| Item::Table(Table::new()));
+    let Some(t) = all.as_table_like_mut() else { return };
+    let before: Vec<(String, Item)> = t.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let keys: Vec<toml_edit::Key> = before.iter().filter_map(|(k, _)| t.key(k).cloned()).collect();
+    let mut new = new;
+    let mut after = vec![];
+    for ((k, v), key) in before.iter().cloned().zip(keys) {
+        if Some(k.as_str()) != old {
+            after.push((key, v));
+        } else if let Some((name, item)) = new.take() {
+            // Comments above it stay.
+            after.push((toml_edit::Key::new(name).with_leaf_decor(key.leaf_decor().clone()), item));
+        }
+    }
+    after.extend(new.map(|(name, item)| (toml_edit::Key::new(name), item)));
+    let sub = !after.is_empty() && after.iter().all(|(_, v)| v.is_table());
+    let refill = |t: &mut dyn TableLike| {
+        before.iter().for_each(|(k, _)| drop(t.remove(k)));
+        for (k, v) in after {
+            t.entry_format(&k).or_insert(v);
+        }
+    };
+    match all {
+        Item::Table(t) => {
+            refill(t);
+            // "[aws.envs]" says nothing by itself.
+            t.set_implicit(sub);
+        }
+        other => {
+            if let Some(t) = other.as_table_like_mut() {
+                refill(t);
+            }
+        }
+    }
+}
+
 fn modified(f: &Path) -> Option<SystemTime> {
     std::fs::metadata(f).ok()?.modified().ok()
 }
@@ -740,6 +935,62 @@ impl Layer {
                 parts.push((Part::Commands, all.into_iter().filter(|c| command_ok(c)).collect::<Vec<_>>().join(" ")));
             }
             self.types.push((key.into(), parts));
+        }
+        if let Some(aws) = doc.get("aws").and_then(Item::as_table_like) {
+            self.take_aws(aws);
+        }
+    }
+
+    fn take_aws(&mut self, aws: &dyn TableLike) {
+        let under = |t: &str| aws.get(t).and_then(Item::as_table_like).into_iter().flat_map(|t| t.iter());
+        for (root, name) in under("profiles") {
+            if let Some(n) = name.as_str().filter(|n| !n.is_empty() && !n.starts_with('-')) {
+                self.profiles.insert(root.into(), n.into());
+            }
+        }
+        for (name, t) in under("parts") {
+            let text = |k: &str| t.get(k).and_then(Item::as_str).map(|s| s.trim().to_string());
+            let found = Kind::ALL.into_iter().find_map(|k| Some((k, text(k.key())?)));
+            let logs = text("logs").unwrap_or_default();
+            let part = found.context("it needs one of beanstalk, ecs, lambda or database").and_then(|(kind, names)| {
+                envs::title_ok(name)?;
+                envs::pattern_ok(&names)?;
+                if !logs.is_empty() {
+                    envs::pattern_ok(&logs)?;
+                }
+                Ok(EnvPart { name: name.into(), kind, names, logs })
+            });
+            match part {
+                Ok(p) => self.aws.parts.push(p),
+                Err(e) => self.problems.push(format!("aws.parts.{name} isn't used: {e}")),
+            }
+        }
+        for (name, t) in under("groups") {
+            let envs = t.get("envs").map(|e| match e.as_array() {
+                Some(a) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "),
+                None => e.as_str().unwrap_or("").to_string(),
+            });
+            let envs = envs.unwrap_or_default();
+            // Better to take one for live than to miss that it is.
+            let live = t.get("live").is_some_and(|l| l.as_bool() != Some(false));
+            match envs::groups_ok(&envs).and_then(|_| envs::title_ok(name)) {
+                Ok(()) => self.aws.groups.push(Group { name: name.into(), envs, live }),
+                Err(e) => self.problems.push(format!("aws.groups.{name} isn't used: {e}")),
+            }
+        }
+        for (key, t) in under("envs") {
+            let Some(t) = t.as_table_like() else { continue };
+            let mut own = Own { key: key.into(), ..Own::default() };
+            for (k, v) in t.iter() {
+                match (k, v.as_str(), v.as_bool()) {
+                    ("name", Some(n), _) if envs::title_ok(n).is_ok() => own.name = Some(n.trim().into()),
+                    ("leave_out", _, Some(b)) => own.skip = b,
+                    (_, Some(n), _) if envs::thing_ok(n).is_ok() => own.parts.push((k.into(), Some(n.into()))),
+                    (_, _, Some(false)) => own.parts.push((k.into(), None)),
+                    _ => self.problems.push(format!("aws.envs.{key}.{k} isn't used")),
+                }
+            }
+            self.aws.own.push(own);
         }
     }
 }
@@ -840,6 +1091,51 @@ mod tests {
         assert!(s.set(Id::Chrome, Some("on"), false).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[tickets\nfolder = 1");
         assert!(load(&f).problem().unwrap().contains("line 1"));
+    }
+
+    #[test]
+    fn keeps_what_environments_are_made_of_in_order() {
+        let f = folder("aws");
+        let shared = f.0.join("repo/.coded.toml");
+        std::fs::write(&shared, "# Ours\n[aws]\nregion = \"eu-west-2\"\n\n[aws.parts]\n# The site\nWeb = { beanstalk = \"shop-{env}-web\" }\nReports = { beanstalk = \"shop-{env}-reports\", logs = \"shop-{env}\" }\nBad = { beanstalk = \"--oops\" }\n\n[aws.groups]\nTest = { envs = [\"test*\", \"qa\"] }\nCustomers = { envs = [\"*\"], live = true }\n\n[aws.envs.test1]\nname = \"Ours\"\nReports = false\n").unwrap();
+        let mut s = load(&f);
+        assert_eq!(s.aws().parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Web", "Reports"]);
+        assert!(s.problem().unwrap().contains("aws.parts.Bad"));
+        assert_eq!((s.aws().groups[0].envs.as_str(), s.aws().groups[1].live), ("test*, qa", true));
+        assert_eq!(s.aws().own[0], Own { key: "test1".into(), name: Some("Ours".into()), parts: vec![("Reports".into(), None)], skip: false });
+        // A new name keeps its place and the comment, and what was set by hand follows it.
+        let web = EnvPart { name: "Site".into(), ..s.aws().parts[0].clone() };
+        s.set_part(Some(0), Some(web)).unwrap();
+        let reports = EnvPart { name: "Sales reports".into(), ..s.aws().parts[1].clone() };
+        s.set_part(Some(1), Some(reports.clone())).unwrap();
+        s.set_own(Own { key: "quay".into(), skip: true, ..Own::default() }).unwrap();
+        s.set_own(Own { key: "test1".into(), ..s.aws().own[0].clone() }).unwrap();
+        let text = std::fs::read_to_string(&shared).unwrap();
+        assert_eq!(text, "# Ours\n[aws]\nregion = \"eu-west-2\"\n\n[aws.parts]\n# The site\nSite = { beanstalk = \"shop-{env}-web\" }\n\"Sales reports\" = { beanstalk = \"shop-{env}-reports\", logs = \"shop-{env}\" }\nBad = { beanstalk = \"--oops\" }\n\n[aws.groups]\nTest = { envs = [\"test*\", \"qa\"] }\nCustomers = { envs = [\"*\"], live = true }\n\n[aws.envs.test1]\nname = \"Ours\"\n\"Sales reports\" = false\n\n[aws.envs.quay]\nleave_out = true\n");
+        assert!(s.set_part(None, Some(reports)).is_err(), "there's one called that");
+        s.set_own(Own { key: "quay".into(), ..Own::default() }).unwrap();
+        s.set_part(Some(0), None).unwrap();
+        s.set_group(Some(0), None).unwrap();
+        assert_eq!((s.aws().own.len(), s.aws().parts.len(), s.aws().groups.len()), (1, 1, 1));
+        // The profile is yours, and only for this repository.
+        s.set_profile("shop-readonly").unwrap();
+        assert_eq!(load(&f).profile(), Some("shop-readonly"));
+        assert!(!std::fs::read_to_string(&shared).unwrap().contains("readonly"));
+        std::fs::write(&shared, format!("[aws.profiles]\n\"{}\" = \"shop-admin\"\n", f.0.join("repo").display())).unwrap();
+        assert_eq!(load(&f).profile(), Some("shop-readonly"));
+        let other = f.0.join("other");
+        assert_eq!(Settings::load(Some(f.0.join("config/settings.toml")), &other, None).profile(), None);
+    }
+
+    #[test]
+    fn a_new_repository_gets_a_tidy_file() {
+        let f = folder("aws-new");
+        let mut s = load(&f);
+        let c = envs::tests::config();
+        s.set_aws(&c.parts[..2], &c.groups[1..]).unwrap();
+        let text = std::fs::read_to_string(f.0.join("repo/.coded.toml")).unwrap();
+        assert_eq!(text, "[aws.parts]\nWeb = { beanstalk = \"shop-{env}-web\" }\nReports = { beanstalk = \"shop-{env}-reports\" }\n\n[aws.groups]\nDemo = { envs = [\"demo*\"] }\nCustomers = { envs = [\"*\"], live = true }\n");
+        assert_eq!(s.aws().parts, c.parts[..2]);
     }
 
     #[test]
